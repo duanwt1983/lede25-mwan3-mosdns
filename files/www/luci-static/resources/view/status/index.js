@@ -411,6 +411,55 @@ function ledPeriodMs(bps) {
 	return Math.max(320, Math.min(2400, Math.round(ms / 40) * 40));
 }
 
+function lanGroupOrder(name) {
+	const m = /^lan([0-9]*)$/.exec(name || '');
+	if (!m)
+		return 10000;
+	return m[1] === '' ? 0 : parseInt(m[1], 10);
+}
+
+function portGroupTitle(kind, sample) {
+	if (kind === 'wan')
+		return 'WAN';
+	if (kind !== 'lan')
+		return '空闲';
+	return (sample && sample.ifname) ? String(sample.ifname) : 'lan';
+}
+
+/* 每条 LAN 接口单独一框；同一条 LAN 上的网口仍在一起。WAN 口放在一个框里。 */
+function portGroups(ports) {
+	const lans = {};
+	const lanNames = [];
+	const wan = [];
+	const idle = [];
+	(ports || []).forEach(function(p) {
+		const kind = p && (p.kind === 'lan' || p.kind === 'wan') ? p.kind : 'idle';
+		if (kind === 'wan') {
+			wan.push(p);
+			return;
+		}
+		if (kind !== 'lan') {
+			idle.push(p);
+			return;
+		}
+		const key = (p && p.ifname) ? String(p.ifname) : 'lan';
+		if (!lans[key]) {
+			lans[key] = [];
+			lanNames.push(key);
+		}
+		lans[key].push(p);
+	});
+	lanNames.sort(function(a, b) { return lanGroupOrder(a) - lanGroupOrder(b); });
+	const groups = lanNames.map(function(key) {
+		return { id: 'lan-' + key, title: portGroupTitle('lan', lans[key][0]), ports: lans[key] };
+	});
+	if (wan.length)
+		groups.push({ id: 'wan', title: 'WAN', ports: wan });
+	if (idle.length)
+		groups.push({ id: 'idle', title: '空闲', ports: idle });
+	return groups;
+}
+
 function portCard(p) {
 	const on = !!(p && (p.enabled === true || p.enabled === 1));
 	const media = (p && p.media === 'fiber') ? 'fiber' : 'copper';
@@ -1173,24 +1222,33 @@ return view.extend({
 		const ports = Array.isArray(this.snap.ports) ? this.snap.ports : [];
 		const sig = ports.map(function(p) {
 			const on = !!(p && (p.enabled === true || p.enabled === 1));
-			return (p && p.name) + ':' + (on ? 1 : 0) + ':' + (p && p.media) + ':' + portSpeedColor(p && p.speed, on);
+			const kind = p && (p.kind === 'lan' || p.kind === 'wan') ? p.kind : 'idle';
+			return (p && p.name) + ':' + kind + ':' + (p && p.ifname) + ':' + (p && p.ipv4) + ':' + (on ? 1 : 0) + ':' + (p && p.media) + ':' + portSpeedColor(p && p.speed, on);
 		}).join('|');
 		if (this._portSig !== sig) {
 			this._portSig = sig;
 			el.innerHTML = '';
 			if (!ports.length) {
 				el.appendChild(E('span', {}, '暂无接口'));
-			return;
+			} else {
+				portGroups(ports).forEach(function(g) {
+					const row = E('div', { 'class': 'net-port-group-ports' });
+					g.ports.forEach(function(p) {
+						row.appendChild(portCard(p));
+					});
+					el.appendChild(E('div', { 'class': 'net-port-group net-port-group-' + g.id }, [
+						E('div', { 'class': 'net-port-group-title' }, g.title),
+						row
+					]));
+				});
+			}
 		}
-			ports.forEach(function(p) {
-				el.appendChild(portCard(p));
-			});
-		}
-		const cards = el.querySelectorAll('.net-port');
 		const rates = this._portBps || {};
-		ports.forEach(function(p, i) {
-			const card = cards[i];
-			if (!card || !p)
+		ports.forEach(function(p) {
+			if (!p || !p.name)
+				return;
+			const card = el.querySelector('.net-port[data-port="' + p.name + '"]');
+			if (!card)
 				return;
 			const tip = card.querySelector('.net-port-tip');
 			if (tip) {
@@ -1644,7 +1702,7 @@ return view.extend({
 			E('h3', { 'class': 'net-h' }, '各网段客户端'),
 			bandixHost
 		]);
-		ledeTheme.injectStyles('lede-topo-page-lat-line', [
+		ledeTheme.injectStyles('lede-topo-page-port-groups', [
 			'#maincontent h2.topo-status-bar { display:flex; align-items:center; gap:10px; position:static; min-height:0; margin:0 0 12px; font-weight:400; }',
 			'#maincontent h2.topo-status-bar .topo-hud { flex:1 1 auto; min-width:0; }',
 			'#maincontent h2.topo-status-bar > .lede-clock-status { position:static; left:auto; top:auto; transform:none; margin:0 0 0 auto; text-align:right; pointer-events:none; }',
@@ -1655,7 +1713,10 @@ return view.extend({
 			'#maincontent h2.topo-status-bar .topo-kpi .v, .topo-kpi .v { display:block; margin-top:3px; font-size:15px; line-height:1.2; font-weight:750; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color:inherit; opacity:1; white-space:nowrap; }',
 			'.topo-kpi .v.topo-kpi-alert { color:#dc2626 !important; }',
 			'.net-structure-row, .net-range-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 12px; }',
-			'.net-structure { display:flex; flex-wrap:wrap; gap:8px; align-items:stretch; font-size:13px; color:inherit; }',
+			'.net-structure { display:flex; flex-wrap:wrap; gap:12px; align-items:stretch; font-size:13px; color:inherit; }',
+			'.net-port-group { border:1px solid rgba(127,127,127,.35); border-radius:8px; padding:8px 10px 10px; }',
+			'.net-port-group-title { font-size:12px; font-weight:700; line-height:1.2; opacity:.72; margin:0 0 6px; }',
+			'.net-port-group-ports { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; }',
 			'.net-port { position:relative; width:68px; min-height:0; padding:0 2px; border:0; border-radius:0; text-align:center; background:transparent; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; }',
 			'.net-port-icon { line-height:0; }',
 			'.net-port-icon svg { display:block; width:52px; height:52px; }',
@@ -1696,7 +1757,7 @@ return view.extend({
 			'.topo-wrap { width:100%; }'
 		].join('\n'), [
 			'.lede-clock-status { color: var(--primary, #60a5fa); }',
-			'.topo-kpi, .net-card, .net-table-scroll, .net-port { border-color: rgba(255,255,255,.16); }'
+			'.topo-kpi, .net-card, .net-table-scroll, .net-port, .net-port-group { border-color: rgba(255,255,255,.16); }'
 		].join('\n'));
 		this.noteClock(this.snap.sys || {});
 		this.startLiveClock();

@@ -109,7 +109,27 @@ function trim_slash(url) {
 }
 
 function wget_file(url, dest, timeout) {
-	let r = exec_sys(`wget -4 -q --no-check-certificate -T ${timeout} -O "${dest}" "${url}"`);
+	let sec = timeout || 20;
+	let r = exec_sys(`
+		rm -f "${dest}"
+		wget -4 -q --no-check-certificate -T 12 -O "${dest}" "${url}" &
+		pid=\$!
+		i=0
+		while [ "\$i" -lt ${sec} ]; do
+			if ! kill -0 \$pid 2>/dev/null; then
+				wait \$pid
+				exit \$?
+			fi
+			sleep 1
+			i=\$((i + 1))
+		done
+		kill \$pid 2>/dev/null
+		sleep 1
+		kill -9 \$pid 2>/dev/null
+		wait \$pid 2>/dev/null
+		rm -f "${dest}"
+		exit 1
+	`);
 	return r.code === 0 && stat(dest);
 }
 
@@ -119,38 +139,41 @@ function sha256_of(path) {
 	return length(sum) == 64 ? sum : '';
 }
 
-/* GitHub 发布页和 raw 在国内经常中断。先走 jsDelivr，代理和直连只作后备。 */
-function github_file_urls(repo, filename, proxy) {
-	let gh = `https://github.com/${repo}/releases/latest/download/${filename}`;
-	let urls = [
-		`https://quantil.jsdelivr.net/gh/${repo}@release/${filename}`,
-		`https://cdn.jsdelivr.net/gh/${repo}@release/${filename}`,
-		`https://gcore.jsdelivr.net/gh/${repo}@release/${filename}`,
-		`https://testingcf.jsdelivr.net/gh/${repo}@release/${filename}`
-	];
-	proxy = trim_slash(proxy);
+/* 国内直连 GitHub 不可用。用户选中的 GitHub 地址原样接在这些代理后面。 */
+function github_via_proxy(url, proxy) {
+	let prefs = [];
+	let seen = {};
+	let urls = [];
+	proxy = trim_slash(proxy || '');
 	if (proxy)
-		push(urls, proxy + '/' + gh);
-	push(urls, gh);
+		push(prefs, proxy);
+	push(prefs, 'https://gh-proxy.com');
+	push(prefs, 'https://ghfast.top');
+	push(prefs, 'https://ghproxy.net');
+	for (let i = 0; i < length(prefs); i++) {
+		let p = trim_slash(prefs[i]);
+		if (!p || seen[p])
+			continue;
+		seen[p] = true;
+		push(urls, p + '/' + url);
+	}
 	return urls;
 }
 
+function is_github_url(url) {
+	return index(url, 'https://github.com/') === 0 || index(url, 'https://raw.githubusercontent.com/') === 0;
+}
+
+function github_file_urls(repo, filename, proxy) {
+	let gh = `https://github.com/${repo}/releases/latest/download/${filename}`;
+	return github_via_proxy(gh, proxy);
+}
+
 function raw_github_urls(url, proxy) {
+	if (is_github_url(url))
+		return github_via_proxy(url, proxy);
 	let urls = [];
-	let prefix = 'https://raw.githubusercontent.com/';
-	if (index(url, prefix) === 0) {
-		let parts = split(substr(url, length(prefix)), '/');
-		if (length(parts) >= 4) {
-			let path = parts[3];
-			for (let j = 4; j < length(parts); j++)
-				path += '/' + parts[j];
-			let tail = `${parts[0]}/${parts[1]}@${parts[2]}/${path}`;
-			push(urls, `https://quantil.jsdelivr.net/gh/${tail}`);
-			push(urls, `https://cdn.jsdelivr.net/gh/${tail}`);
-			push(urls, `https://gcore.jsdelivr.net/gh/${tail}`);
-		}
-	}
-	proxy = trim_slash(proxy);
+	proxy = trim_slash(proxy || '');
 	if (proxy)
 		push(urls, proxy + '/' + url);
 	push(urls, url);
@@ -190,7 +213,7 @@ function pull_verified(repo, filename, dest, part, proxy) {
 		}
 		print(`Downloading ${url}\n`);
 		stdout.flush();
-		if (!wget_file(url, part, 180))
+		if (!wget_file(url, part, 50))
 			continue;
 		if (sha256_of(part) != remote) {
 			print(`checksum mismatch ${url}\n`);
@@ -203,65 +226,173 @@ function pull_verified(repo, filename, dest, part, proxy) {
 	return '';
 }
 
+function file_bytes(path) {
+	if (!stat(path))
+		return '0';
+	let n = replace(exec_sys(`wc -c < "${path}"`).stdout || '', /[^0-9]/g, '');
+	return n || '0';
+}
+
+function ad_basename(url) {
+	let cut = index(url, '?');
+	if (cut >= 0)
+		url = substr(url, 0, cut);
+	cut = index(url, '#');
+	if (cut >= 0)
+		url = substr(url, 0, cut);
+	let parts = split(url, '/');
+	let name = parts[length(parts) - 1] || 'adlist.txt';
+	name = replace(name, /[^A-Za-z0-9._-]/g, '_');
+	if (name == '' || name == '.' || name == '..')
+		name = 'adlist.txt';
+	return name;
+}
+
+/* mkdir lock keyed by this process. A dead holder is cleared so a later update is not skipped. */
+function ad_lock_take() {
+	let r = exec_sys(`
+		dir=/var/lock/mosdns_ad_update.d
+		if [ -d "\$dir" ]; then
+			pid=\$(cat "\$dir/pid" 2>/dev/null)
+			if [ -n "\$pid" ] && kill -0 "\$pid" 2>/dev/null; then
+				exit 1
+			fi
+			rm -rf "\$dir"
+		fi
+		mkdir "\$dir" || exit 1
+		echo \$PPID > "\$dir/pid"
+	`);
+	return r.code === 0;
+}
+
+function ad_lock_release() {
+	exec_sys(`
+		dir=/var/lock/mosdns_ad_update.d
+		pid=\$(cat "\$dir/pid" 2>/dev/null)
+		if [ "\$pid" = "\$PPID" ]; then
+			rm -rf "\$dir"
+		fi
+	`);
+}
+
 function update_adlist() {
 	let uci_cursor = cursor();
 	uci_cursor.load('mosdns');
 
 	if (uci_cursor.get('mosdns', 'config', 'adblock') !== '1') {
+		print("Ad rules: adblock is off, skipped.\n");
+		stdout.flush();
 		return false;
 	}
 
-	let lock_file = '/var/lock/mosdns_ad_update.lock';
 	let ad_source = to_array(uci_cursor.get('mosdns', 'config', 'ad_source'));
 	let github_proxy = uci_cursor.get('mosdns', 'config', 'github_proxy') || '';
+	let total = length(ad_source);
+
+	print(`Ad rules: ${total} configured.\n`);
+	stdout.flush();
+	if (total === 0) {
+		print("Ad rules: none configured.\n");
+		stdout.flush();
+		return false;
+	}
+
+	if (!ad_lock_take()) {
+		print("Ad rules: another ad update is still running, skipped.\n");
+		stdout.flush();
+		return false;
+	}
 
 	mkdir('/etc/mosdns/rule', 0755);
-	writefile('/etc/mosdns/rule/.ad_source', '');
-
-	if (stat(lock_file)) return false;
-	writefile(lock_file, '');
+	mkdir('/etc/mosdns/rule/adlist', 0755);
 
 	let tmp_res = exec_sys('mktemp -d');
 	if (tmp_res.code !== 0) {
-		unlink(lock_file);
+		ad_lock_release();
 		die("Failed to create temp directory for adlist.");
 	}
-	let ad_tmpdir = tmp_res.stdout;
+	let ad_tmpdir = trim_slash(tmp_res.stdout);
+	let used = {};
+	let keep = {};
+	let noted = [];
+	let ok_n = 0;
+	let fail_n = 0;
 	let has_update = false;
-	let download_failed = false;
 
-	for (let i = 0; i < length(ad_source); i++) {
+	for (let i = 0; i < total; i++) {
 		let url = ad_source[i];
-		if (!url) continue;
+		let nth = `${i + 1}/${total}`;
+		if (!url)
+			continue;
 
-		if (url !== 'geosite.dat' && index(url, 'file://') !== 0) {
-			has_update = true;
-			exec_sys(`echo "${url}" >> /etc/mosdns/rule/.ad_source`);
-
-			let parts = split(url, '/');
-			let filename = parts[length(parts) - 1];
-			let urls = raw_github_urls(url, github_proxy);
-			if (!download_first(urls, `${ad_tmpdir}/${filename}`, 90))
-				download_failed = true;
+		if (url === 'geosite.dat') {
+			print(`Ad rule ${nth}: geosite.dat (extract category-ads-all)\n`);
+			stdout.flush();
+			push(noted, url);
+			ok_n++;
+			continue;
 		}
+		if (index(url, 'file://') === 0) {
+			let local = substr(url, 7);
+			print(`Ad rule ${nth}: local ${local} (${file_bytes(local)} bytes)\n`);
+			stdout.flush();
+			push(noted, url);
+			ok_n++;
+			continue;
+		}
+		if (index(url, 'http://') !== 0 && index(url, 'https://') !== 0) {
+			print(`Ad rule ${nth}: unsupported ${url}\n`);
+			stdout.flush();
+			fail_n++;
+			continue;
+		}
+
+		has_update = true;
+		let filename = ad_basename(url);
+		if (used[filename]) {
+			let base = filename;
+			let n = 2;
+			while (used[filename]) {
+				filename = `${base}.${n}`;
+				n++;
+			}
+		}
+		used[filename] = true;
+		keep[filename] = true;
+		push(noted, url);
+
+		let urls = raw_github_urls(url, github_proxy);
+		print(`Ad rule ${nth}: ${filename}\n`);
+		stdout.flush();
+		if (download_first(urls, `${ad_tmpdir}/${filename}`, 40)) {
+			exec_sys(`cp "${ad_tmpdir}/${filename}" "/etc/mosdns/rule/adlist/${filename}"`);
+			print(`Ad rule ${nth}: ${filename} updated (${file_bytes('/etc/mosdns/rule/adlist/' + filename)} bytes)\n`);
+			ok_n++;
+		} else if (stat(`/etc/mosdns/rule/adlist/${filename}`)) {
+			print(`Ad rule ${nth}: ${filename} download failed, kept previous file\n`);
+			fail_n++;
+		} else {
+			print(`Ad rule ${nth}: ${filename} download failed\n`);
+			fail_n++;
+		}
+		stdout.flush();
 	}
 
-	if (download_failed) {
-		exec_sys(`rm -rf "${ad_tmpdir}"`);
-		unlink(lock_file);
-		die("Rules download failed.");
-	} else {
-		if (has_update) {
-			mkdir('/etc/mosdns/rule/adlist', 0755);
-			exec_sys('rm -rf /etc/mosdns/rule/adlist/*');
-			exec_sys(`cp "${ad_tmpdir}"/* /etc/mosdns/rule/adlist/`);
-		}
+	writefile('/etc/mosdns/rule/.ad_source', length(noted) ? join("\n", noted) + "\n" : '');
+
+	let existing = split(exec_sys('ls -1 /etc/mosdns/rule/adlist 2>/dev/null').stdout || '', '\n');
+	for (let i = 0; i < length(existing); i++) {
+		let name = existing[i];
+		if (!name || keep[name])
+			continue;
+		exec_sys(`rm -f "/etc/mosdns/rule/adlist/${name}"`);
 	}
 
 	exec_sys(`rm -rf "${ad_tmpdir}"`);
-	unlink(lock_file);
-
-	return has_update;
+	ad_lock_release();
+	print(`Ad rules done: ${ok_n} ok, ${fail_n} failed.\n`);
+	stdout.flush();
+	return has_update || ok_n > 0;
 }
 
 function update_geodat() {
@@ -321,6 +452,8 @@ function v2dat_dump() {
 
 		if (adblock === '1' && index(ad_source, 'geosite.dat') !== -1) {
 			exec_sys(`geo2txt geosite -f ${v2dat_dir}/geosite.dat -e category-ads-all -o /var/mosdns`);
+			print(`Ad rule geosite.dat: category-ads-all (${file_bytes('/var/mosdns/geosite_category-ads-all.txt')} bytes)\n`);
+			stdout.flush();
 		}
 
 		if (streaming_media === '1') {
@@ -335,6 +468,8 @@ function v2dat_dump() {
 		exec_sys(`geo2txt geosite -f ${v2dat_dir}/geosite.dat -e cn -e 'geolocation-!cn' -o /var/mosdns`);
 		if (adblock === '1' && index(ad_source, 'geosite.dat') !== -1) {
 			exec_sys(`geo2txt geosite -f ${v2dat_dir}/geosite.dat -e category-ads-all -o /var/mosdns`);
+			print(`Ad rule geosite.dat: category-ads-all (${file_bytes('/var/mosdns/geosite_category-ads-all.txt')} bytes)\n`);
+			stdout.flush();
 		}
 
 		let geoip_tags = to_array(uci_cursor.get('mosdns', 'config', 'geoip_tags'));
@@ -378,6 +513,9 @@ switch (action) {
 			update_geodat();
 			update_adlist();
 			v2dat_dump();
+			print("Reloading mosdns config...\n");
+			stdout.flush();
+			apply_luci_config();
 			print("UPDATE_FINISHED\n");
 			stdout.flush();
 		} catch (e) {

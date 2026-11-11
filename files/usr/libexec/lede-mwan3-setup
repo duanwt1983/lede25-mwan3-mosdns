@@ -451,6 +451,47 @@ sort_wan_pick() {
 	[ -n "$WAN_PICK" ]
 }
 
+# A 分流规则 can name a WAN before 多线负载 is enabled. Keep a dormant
+# interface and member so the rule can be saved. Apply replaces the stub.
+ensure_wan_stub() {
+	local ifc="$1" mem en
+	uci -q get "network.$ifc" >/dev/null || {
+		echo "{\"ok\":false,\"error\":\"接口 ${ifc} 不存在\"}"
+		exit 1
+	}
+	mem="m_$ifc"
+	if uci -q get "mwan3.$ifc" >/dev/null && uci -q get "mwan3.$mem" >/dev/null; then
+		return 0
+	fi
+	en=0
+	/etc/init.d/mwan3 running >/dev/null 2>&1 && en=1
+	uci -q get mwan3.globals >/dev/null || uci set mwan3.globals=globals
+	if ! uci -q get "mwan3.$ifc" >/dev/null; then
+		uci set "mwan3.$ifc=interface"
+		uci set "mwan3.$ifc.enabled=$en"
+		uci set "mwan3.$ifc.family=ipv4"
+		uci set "mwan3.$ifc.initial_state=online"
+		uci set "mwan3.$ifc.track_method=ping"
+		uci set "mwan3.$ifc.reliability=1"
+		uci set "mwan3.$ifc.count=1"
+		uci set "mwan3.$ifc.timeout=2"
+		uci set "mwan3.$ifc.interval=5"
+		uci set "mwan3.$ifc.down=3"
+		uci set "mwan3.$ifc.up=3"
+		uci set "mwan3.$ifc.lede_auto=1"
+		uci -q delete "mwan3.$ifc.track_ip" >/dev/null 2>&1 || true
+		uci add_list "mwan3.$ifc.track_ip=223.5.5.5"
+		uci add_list "mwan3.$ifc.track_ip=119.29.29.29"
+	fi
+	if ! uci -q get "mwan3.$mem" >/dev/null; then
+		uci set "mwan3.$mem=member"
+		uci set "mwan3.$mem.interface=$ifc"
+		uci set "mwan3.$mem.metric=1"
+		uci set "mwan3.$mem.weight=1"
+		uci set "mwan3.$mem.lede_auto=1"
+	fi
+}
+
 # Build a policy for one or more WAN members. Sets WAN_POL.
 ensure_wan_policy() {
 	local list="$1" ifc pol joined n=0
@@ -464,14 +505,7 @@ ensure_wan_policy() {
 			echo '{"ok":false,"error":"请选择宽带"}'
 			exit 1
 		}
-		uci -q get "mwan3.$ifc" >/dev/null || {
-			echo "{\"ok\":false,\"error\":\"还没有宽带 ${ifc} 的负载接口，请先启用负载\"}"
-			exit 1
-		}
-		uci -q get "mwan3.m_$ifc" >/dev/null || {
-			echo "{\"ok\":false,\"error\":\"还没有宽带 ${ifc} 的成员，请先启用负载\"}"
-			exit 1
-		}
+		ensure_wan_stub "$ifc"
 		n=$((n + 1))
 	done
 	if [ "$n" -eq 1 ]; then
@@ -895,6 +929,35 @@ if [ -z "$TRACKS" ]; then
 	TRACKS="223.5.5.5 119.29.29.29"
 fi
 
+# A user rule whose source is exactly that LAN CIDR (not a single host or MAC).
+lan_has_split_rule() {
+	local c="$1" sid src
+	for sid in $(uci -q show mwan3 | sed -n 's/^mwan3\.\([^=]*\)=rule$/\1/p'); do
+		[ "$(uci -q get "mwan3.$sid.lede_extra")" = 1 ] || continue
+		src=$(uci -q get "mwan3.$sid.src_ip")
+		[ "$src" = "$c" ] || continue
+		[ -n "$(uci -q get "mwan3.$sid.lede_mac")" ] && continue
+		return 0
+	done
+	return 1
+}
+
+LAN_CIDR_LIST=$(lan_cidrs)
+n_lan=0
+for _c in $LAN_CIDR_LIST; do
+	n_lan=$((n_lan + 1))
+done
+if [ "$n_lan" -gt 1 ]; then
+	miss=""
+	for _c in $LAN_CIDR_LIST; do
+		lan_has_split_rule "$_c" || miss="${miss}${miss:+、}${_c}"
+	done
+	if [ -n "$miss" ]; then
+		echo "{\"ok\":false,\"error\":\"请先为每个 LAN 添加分流规则：${miss}\"}"
+		exit 1
+	fi
+fi
+
 for spec in $SPECS; do
 	name=${spec%%:*}
 	echo "$name" | grep -q '^[A-Za-z0-9_]*$' || {
@@ -1017,20 +1080,27 @@ write_balance_rule() {
 }
 SRC=""
 BALANCE_FIRST=1
-for BALANCE_CIDR in $(lan_cidrs); do
+# Several LANs: each subnet's policy is a user 分流规则. Do not invent a balanced rule.
+if [ "$n_lan" -le 1 ]; then
+	for BALANCE_CIDR in $LAN_CIDR_LIST; do
+		if [ "$BALANCE_FIRST" = 1 ]; then
+			write_balance_rule default "$BALANCE_CIDR"
+			BALANCE_FIRST=0
+			SRC=$BALANCE_CIDR
+		else
+			BALANCE_HEX=$(ipv4_hex "${BALANCE_CIDR%/*}") || continue
+			write_balance_rule "df$BALANCE_HEX" "$BALANCE_CIDR"
+			SRC="$SRC $BALANCE_CIDR"
+		fi
+	done
 	if [ "$BALANCE_FIRST" = 1 ]; then
-		write_balance_rule default "$BALANCE_CIDR"
-		BALANCE_FIRST=0
-		SRC=$BALANCE_CIDR
-	else
-		BALANCE_HEX=$(ipv4_hex "${BALANCE_CIDR%/*}") || continue
-		write_balance_rule "df$BALANCE_HEX" "$BALANCE_CIDR"
-		SRC="$SRC $BALANCE_CIDR"
+		SRC=$(lan_cidr)
+		write_balance_rule default "$SRC"
 	fi
-done
-if [ "$BALANCE_FIRST" = 1 ]; then
-	SRC=$(lan_cidr)
-	write_balance_rule default "$SRC"
+else
+	for BALANCE_CIDR in $LAN_CIDR_LIST; do
+		SRC="${SRC}${SRC:+ }$BALANCE_CIDR"
+	done
 fi
 
 uci commit mwan3

@@ -341,6 +341,36 @@ return view.extend({
 		return list.length ? list.join('、') : (this._lanCidr || '192.168.8.0/24');
 	},
 
+	userLanRuleCidrs() {
+		const have = {};
+		uci.sections('mwan3', 'rule').forEach(s => {
+			const name = s['.name'];
+			if (uci.get('mwan3', name, 'lede_extra') !== '1')
+				return;
+			if (uci.get('mwan3', name, 'lede_mac'))
+				return;
+			const src = uci.get('mwan3', name, 'src_ip') || '';
+			if (src)
+				have[src] = true;
+		});
+		return have;
+	},
+
+	missingLanPolicies() {
+		const subs = this._lanSubnets || [];
+		if (subs.length < 2)
+			return [];
+		const have = this.userLanRuleCidrs();
+		return subs.map(s => s.cidr).filter(c => c && !have[c]);
+	},
+
+	lanPolicyGap() {
+		const miss = this.missingLanPolicies();
+		if (!miss.length)
+			return '';
+		return '请先为每个 LAN 添加分流规则：' + miss.join('、');
+	},
+
 	refreshLanSubnet(data) {
 		const st = data && data[3];
 		return this.syncLanSubnetFromStatus(st);
@@ -733,6 +763,9 @@ return view.extend({
 		if (f.ifaces.length < 2)
 			return 'invalid';
 
+		if (this.lanPolicyGap())
+			return 'need-rules';
+
 		if (!running)
 			return 'apply';
 
@@ -875,6 +908,10 @@ return view.extend({
 		if (f.ifaces.length < 2)
 			throw new Error(_('请至少选择两条 WAN 后再启用多线负载'));
 
+		const gap = this.lanPolicyGap();
+		if (gap)
+			throw new Error(gap);
+
 		this._wantEnable = true;
 		this._phase = 'starting';
 		this._phaseErr = '';
@@ -924,6 +961,10 @@ return view.extend({
 		if (action === 'invalid') {
 			this.fail(null, _('请至少选择两条 WAN 后再启用多线负载'));
 			return Promise.reject(new Error('wan'));
+		}
+		if (action === 'need-rules') {
+			this.fail(null, this.lanPolicyGap() || _('请先为每个 LAN 添加分流规则'));
+			return Promise.reject(new Error('rules'));
 		}
 
 		this._pendingApply = f;
@@ -1156,7 +1197,8 @@ return view.extend({
 			sel.addEventListener('change', L.bind(self.updateRuleAddButton, self));
 			return sel;
 		}
-		const hint = self._lanCidr || (self._lanSubnet && self._lanSubnet.cidr) || '192.168.8.0/24';
+		const miss = self.missingLanPolicies();
+		const hint = miss[0] || self._lanCidr || (self._lanSubnet && self._lanSubnet.cidr) || '192.168.8.0/24';
 		const inp = E('input', {
 			type: 'text', id: 'lb-pin-val', placeholder: hint, 'class': 'lb-ip',
 			title: _('可填 LAN 网段（如 %s），或该网段里的主机地址').format(self.lanCidrText())
@@ -1485,7 +1527,9 @@ return view.extend({
 				this.updateRuleAddButton();
 		}, this));
 		const ruleWan = this.wanChecks('lb-rule-wan');
+		const missing = this.missingLanPolicies();
 		body.appendChild(this.sectionCard(_('分流规则'), E('div', {}, [
+			missing.length ? E('p', { 'class': 'lb-rule-need' }, this.lanPolicyGap()) : E('span', {}),
 			E('div', { 'class': 'lb-rule-form' }, [
 				kind,
 				mid,
@@ -1793,6 +1837,10 @@ return view.extend({
 				.lb-wan-ck {
 					display: inline-flex; align-items: center; gap: 4px;
 					font-size: 13px; line-height: 1.4; cursor: pointer;
+				}
+				.lb-rule-need {
+					margin: 0 0 10px;
+					color: var(--danger-color, #c0392b);
 				}
 				.lb-rule-form {
 					display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
