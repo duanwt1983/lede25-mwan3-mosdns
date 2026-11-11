@@ -1,13 +1,13 @@
 #!/bin/bash
-# Build bandix-plus v0.1.2 with count-forwarded-only.patch (host musl binary).
+# Build bandix-plus v0.1.3 with count-forwarded-only.patch (host musl binary).
 # Output: single executable path (first argument).
 set -euo pipefail
 
 OUT="${1:?usage: $0 /path/to/bandix-plus}"
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 PATCH="$ROOT/patches/bandix-plus/count-forwarded-only.patch"
-PKG_HASH="ae1179018a709b46455c551c46a2b6ffc458aad2f276999c82f13e2a569362f3"
-TARBALL_URL="https://github.com/timsaya/bandix-plus/archive/refs/tags/v0.1.2.tar.gz"
+PKG_HASH="13315f1af079f3e74d6040c46d2b1c189fbb632774fd9a69eee0557090b2aee0"
+TARBALL_URL="https://github.com/timsaya/bandix-plus/archive/refs/tags/v0.1.3.tar.gz"
 TARGET="x86_64-unknown-linux-musl"
 BPF_LINKER_VERSION="${BPF_LINKER_VERSION:-v0.11.1}"
 WORK="${TMPDIR:-/tmp}/bandix-plus-patched-$$"
@@ -87,7 +87,7 @@ ensure_musl_linker() {
 }
 
 fetch_src() {
-	local dl="$WORK/v0.1.2.tar.gz"
+	local dl="$WORK/v0.1.3.tar.gz"
 	if [ ! -f "$dl" ]; then
 		curl -fsSL -o "$dl" "$TARBALL_URL"
 	fi

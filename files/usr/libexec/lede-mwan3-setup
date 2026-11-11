@@ -13,7 +13,7 @@ json_escape() {
 }
 
 cmd_status() {
-	local svc=0 active=0 n=0 names="" sid en cidr
+	local svc=0 active=0 n=0 names="" sid en cidr cidrs
 	/etc/init.d/mwan3 running >/dev/null 2>&1 && svc=1
 	for sid in $(uci -q show mwan3 | sed -n 's/^mwan3\.\([^=]*\)=interface$/\1/p'); do
 		en=$(uci -q get "mwan3.$sid.enabled")
@@ -24,8 +24,9 @@ cmd_status() {
 	# running = 多线负载已启用：服务在跑且至少两条 WAN 参与负载
 	[ "$svc" = 1 ] && [ "$n" -ge 2 ] && active=1
 	cidr=$(lan_cidr)
-	printf '{"ok":true,"running":%s,"service":%s,"enabled":%s,"ifaces":"%s","lan_cidr":"%s"}\n' \
-		"$active" "$svc" "$n" "$(json_escape "$names")" "$(json_escape "$cidr")"
+	cidrs=$(lan_cidrs_json)
+	printf '{"ok":true,"running":%s,"service":%s,"enabled":%s,"ifaces":"%s","lan_cidr":"%s","lan_cidrs":%s}\n' \
+		"$active" "$svc" "$n" "$(json_escape "$names")" "$(json_escape "$cidr")" "$cidrs"
 	exit 0
 }
 
@@ -183,6 +184,112 @@ lan_subnet_cidr() {
 	lan_cidr
 }
 
+# Every LAN subnet (firewall lan / lan2 / … plus network.lan*).
+lan_cidrs() {
+	local out
+	out=$(/usr/libexec/lede-lans cidrs 2>/dev/null | awk 'NF')
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out"
+		return 0
+	fi
+	lan_cidr
+}
+
+lan_cidrs_json() {
+	local c first=1
+	printf '['
+	for c in $(lan_cidrs); do
+		[ "$first" = 1 ] || printf ','
+		first=0
+		printf '"%s"' "$(json_escape "$c")"
+	done
+	printf ']'
+}
+
+lan_cidr_hint() {
+	local c hint=""
+	for c in $(lan_cidrs); do
+		hint="${hint}${hint:+、}${c}"
+	done
+	[ -n "$hint" ] || hint=$(lan_cidr)
+	printf '%s\n' "$hint"
+}
+
+# $1 network, $2 prefix, $3 LAN cidr. True when the candidate sits inside the LAN.
+cidr_inside_lan() {
+	local cnet="$1" cpref="$2" lcidr="$3" lnet lpref evals
+	lnet=${lcidr%/*}
+	lpref=${lcidr#*/}
+	[ -n "$lnet" ] && [ "$lnet" != "$lcidr" ] || return 1
+	[ "$cpref" -ge "$lpref" ] 2>/dev/null || return 1
+	[ "$cpref" -le 32 ] || return 1
+	NETWORK=
+	PREFIX=
+	evals=$(ipcalc.sh "$cnet/$lpref" 2>/dev/null) || return 1
+	eval "$evals" 2>/dev/null || return 1
+	[ "${NETWORK:-}" = "$lnet" ]
+}
+
+# Print a canonical source: a LAN CIDR, or one host inside a LAN.
+normalize_pin_src() {
+	local raw ip pref net c hit n evals
+	raw=$(printf '%s' "$1" | tr -d ' \t')
+	[ -n "$raw" ] || return 1
+	case "$raw" in
+		*/*)
+			ip=${raw%/*}
+			pref=${raw#*/}
+			echo "$pref" | grep -qE '^[0-9]+$' || return 1
+			[ "$pref" -ge 0 ] && [ "$pref" -le 32 ] || return 1
+			valid_ipv4_address "$ip" || return 1
+			NETWORK=
+			PREFIX=
+			evals=$(ipcalc.sh "$ip/$pref" 2>/dev/null) || return 1
+			eval "$evals" 2>/dev/null || return 1
+			[ -n "${NETWORK:-}" ] && [ -n "${PREFIX:-}" ] || return 1
+			net=$NETWORK
+			pref=$PREFIX
+			for c in $(lan_cidrs); do
+				if cidr_inside_lan "$net" "$pref" "$c"; then
+					printf '%s\n' "$net/$pref"
+					return 0
+				fi
+			done
+			return 1
+			;;
+	esac
+	valid_ipv4_address "$raw" || return 1
+	hit=""
+	n=0
+	for c in $(lan_cidrs); do
+		[ "$raw" = "${c%/*}" ] || continue
+		n=$((n + 1))
+		hit=$c
+	done
+	if [ "$n" = 1 ]; then
+		printf '%s\n' "$hit"
+		return 0
+	fi
+	valid_lan_host_ip "$raw" || return 1
+	printf '%s\n' "$raw"
+}
+
+pin_name_from_src() {
+	local ip pref h
+	case "$1" in
+		*/*)
+			ip=${1%/*}
+			pref=${1#*/}
+			h=$(ipv4_hex "$ip") || return 1
+			echo "$pref" | grep -qE '^[0-9]+$' || return 1
+			printf 'rn%s%02x\n' "$h" "$pref"
+			;;
+		*)
+			pin_name_from_ip "$1"
+			;;
+	esac
+}
+
 valid_ipv4_address() {
 	echo "$1" | awk -F. '{
 		if (NF != 4) exit 1
@@ -203,15 +310,11 @@ valid_unicast_host_ipv4() {
 	}'
 }
 
-valid_lan_host_ip() {
-	local ip="$1" cidr net pref bcast
-	valid_ipv4_address "$ip" || return 1
-	valid_unicast_host_ipv4 "$ip" || return 1
-	ipv4_hex "$ip" >/dev/null || return 1
-	cidr=$(lan_subnet_cidr)
+valid_lan_host_in_cidr() {
+	local ip="$1" cidr="$2" net pref
 	net="${cidr%/*}"
 	pref="${cidr#*/}"
-	[ -n "$net" ] && [ -n "$pref" ] || return 1
+	[ -n "$net" ] && [ -n "$pref" ] && [ "$net" != "$cidr" ] || return 1
 	NETWORK=
 	eval "$(ipcalc.sh "$ip" "$pref" "$net" 2>/dev/null)" || return 1
 	[ "${NETWORK:-}" = "$net" ] || return 1
@@ -224,6 +327,19 @@ valid_lan_host_ip() {
 	[ "$ip" != "$net" ] || return 1
 	[ -n "${BROADCAST:-}" ] && [ "$ip" = "$BROADCAST" ] && return 1
 	return 0
+}
+
+valid_lan_host_ip() {
+	local ip="$1" cidr cidrs
+	valid_ipv4_address "$ip" || return 1
+	valid_unicast_host_ipv4 "$ip" || return 1
+	ipv4_hex "$ip" >/dev/null || return 1
+	cidrs=$(/usr/libexec/lede-lans cidrs 2>/dev/null)
+	[ -n "$cidrs" ] || cidrs=$(lan_subnet_cidr)
+	for cidr in $cidrs; do
+		valid_lan_host_in_cidr "$ip" "$cidr" && return 0
+	done
+	return 1
 }
 
 pin_name_from_ip() {
@@ -240,7 +356,7 @@ pin_name_from_mac() {
 }
 
 isp_name_from() {
-	local key ifs
+	local key ifs n sig h
 	case "$1" in
 		isp_chinanet) key=cn ;;
 		isp_unicom) key=cu ;;
@@ -248,9 +364,17 @@ isp_name_from() {
 		isp_other) key=ot ;;
 		*) return 1 ;;
 	esac
-	ifs=$(echo "$2" | tr -d '_' | cut -c1-8)
-	[ -n "$ifs" ] || return 1
-	echo "ri_${key}_${ifs}"
+	n=$(echo "$2" | wc -w)
+	if [ "$n" -le 1 ]; then
+		ifs=$(echo "$2" | tr -d '_' | cut -c1-8)
+		[ -n "$ifs" ] || return 1
+		echo "ri_${key}_${ifs}"
+		return 0
+	fi
+	sig=$(echo "$2" | tr ' ' '_')
+	h=$(printf '%s' "${key}_${sig}" | md5sum | cut -c1-6)
+	[ -n "$h" ] || return 1
+	echo "ri_${key}_${h}"
 }
 
 uci_rename_rule() {
@@ -266,7 +390,7 @@ uci_rename_rule() {
 }
 
 shorten_extra_rules() {
-	local sid extra src mac set ifc pol new
+	local sid extra src mac set ifc ifaces pol new
 	for sid in $(uci -q show mwan3 | sed -n 's/^mwan3\.\([^=]*\)=rule$/\1/p'); do
 		extra=$(uci -q get "mwan3.$sid.lede_extra")
 		[ "$extra" = 1 ] || continue
@@ -275,13 +399,18 @@ shorten_extra_rules() {
 		set=$(uci -q get "mwan3.$sid.ipset")
 		pol=$(uci -q get "mwan3.$sid.use_policy")
 		ifc=${pol#p_}
+		ifaces=$(uci -q get "mwan3.$sid.lede_ifaces")
 		new=""
 		if [ -n "$mac" ]; then
 			new=$(pin_name_from_mac "$mac") || new=""
 		elif [ -n "$set" ]; then
-			new=$(isp_name_from "$set" "$ifc") || new=""
+			if [ -n "$ifaces" ]; then
+				new=$(isp_name_from "$set" "$ifaces") || new=""
+			else
+				new=$(isp_name_from "$set" "$ifc") || new=""
+			fi
 		elif [ -n "$src" ]; then
-			new=$(pin_name_from_ip "$src") || new=""
+			new=$(pin_name_from_src "$src") || new=""
 		fi
 		[ -n "$new" ] || continue
 		echo "$new" | grep -q '^[A-Za-z0-9_]\{1,15\}$' || continue
@@ -305,30 +434,100 @@ prune_orphan_iface_policy() {
 	uci -q delete "mwan3.$pol"
 }
 
-ensure_iface_policy() {
-	local ifc mem pol
-	ifc=$1
-	mem="m_$ifc"
-	pol="p_$ifc"
-	uci -q get "mwan3.$ifc" >/dev/null || {
-		echo "{\"ok\":false,\"error\":\"还没有宽带 ${ifc} 的负载接口，请先启用负载\"}"
+add_wan_pick() {
+	local x
+	for x in $(printf '%s' "$1" | tr ',' ' '); do
+		[ -n "$x" ] || continue
+		echo "$x" | grep -q '^[A-Za-z0-9_][A-Za-z0-9_]*$' || return 1
+		case " $WAN_PICK " in
+			*" $x "*) ;;
+			*) WAN_PICK="$WAN_PICK $x" ;;
+		esac
+	done
+}
+
+sort_wan_pick() {
+	WAN_PICK=$(printf '%s\n' $WAN_PICK | sort -u | sed '/^$/d' | tr '\n' ' ' | sed 's/^ *//; s/ *$//')
+	[ -n "$WAN_PICK" ]
+}
+
+# Build a policy for one or more WAN members. Sets WAN_POL.
+ensure_wan_policy() {
+	local list="$1" ifc pol joined n=0
+	WAN_POL=""
+	[ -n "$list" ] || {
+		echo '{"ok":false,"error":"请选择宽带"}'
 		exit 1
 	}
-	uci -q get "mwan3.$mem" >/dev/null || {
-		echo "{\"ok\":false,\"error\":\"还没有宽带 ${ifc} 的成员，请先启用负载\"}"
+	for ifc in $list; do
+		ok_name "$ifc" || {
+			echo '{"ok":false,"error":"请选择宽带"}'
+			exit 1
+		}
+		uci -q get "mwan3.$ifc" >/dev/null || {
+			echo "{\"ok\":false,\"error\":\"还没有宽带 ${ifc} 的负载接口，请先启用负载\"}"
+			exit 1
+		}
+		uci -q get "mwan3.m_$ifc" >/dev/null || {
+			echo "{\"ok\":false,\"error\":\"还没有宽带 ${ifc} 的成员，请先启用负载\"}"
+			exit 1
+		}
+		n=$((n + 1))
+	done
+	if [ "$n" -eq 1 ]; then
+		pol="p_$list"
+	else
+		joined=$(echo "$list" | tr ' ' '_')
+		pol="p_$joined"
+		if [ "${#pol}" -gt 15 ]; then
+			pol="p_$(printf '%s' "$joined" | md5sum | cut -c1-8)"
+		fi
+	fi
+	ok_name "$pol" || {
+		echo '{"ok":false,"error":"无法生成策略名"}'
 		exit 1
 	}
-	if ! uci -q get "mwan3.$pol" >/dev/null; then
-		uci set "mwan3.$pol=policy"
-		uci set "mwan3.$pol.last_resort=unreachable"
-		uci -q delete "mwan3.$pol.use_member" >/dev/null 2>&1 || true
-		uci add_list "mwan3.$pol.use_member=$mem"
+	uci set "mwan3.$pol=policy"
+	uci set "mwan3.$pol.last_resort=unreachable"
+	uci -q delete "mwan3.$pol.use_member" >/dev/null 2>&1 || true
+	for ifc in $list; do
+		uci add_list "mwan3.$pol.use_member=m_$ifc"
+	done
+	WAN_POL=$pol
+}
+
+apply_rule_wans() {
+	local name="$1" list="$2" old n sticky timeout
+	old=$(uci -q get "mwan3.$name.use_policy")
+	n=$(echo "$list" | wc -w)
+	ensure_wan_policy "$list"
+	uci set "mwan3.$name.use_policy=$WAN_POL"
+	uci set "mwan3.$name.lede_ifaces=$list"
+	if [ "$n" -gt 1 ]; then
+		sticky=$(uci -q get mwan3.default.sticky)
+		[ -n "$sticky" ] || sticky=0
+		timeout=$(uci -q get mwan3.default.timeout)
+		[ -n "$timeout" ] || timeout=600
+	else
+		sticky=0
+		timeout=""
+	fi
+	uci set "mwan3.$name.sticky=$sticky"
+	if [ -n "$timeout" ]; then
+		uci set "mwan3.$name.timeout=$timeout"
+	fi
+	if [ -n "$old" ] && [ "$old" != "$WAN_POL" ]; then
+		prune_orphan_iface_policy "$old"
 	fi
 }
 
 place_before_default() {
+	local sid
 	uci -q reorder "mwan3.$1=0" >/dev/null 2>&1 || true
-	uci -q reorder mwan3.default=1000 >/dev/null 2>&1 || true
+	for sid in $(uci -q show mwan3 | sed -n 's/^mwan3\.\([^=]*\)=rule$/\1/p'); do
+		[ "$(uci -q get "mwan3.$sid.lede_auto")" = 1 ] || continue
+		uci -q reorder "mwan3.$sid=1000" >/dev/null 2>&1 || true
+	done
 }
 
 norm_mac() {
@@ -437,16 +636,23 @@ cmd_extra_sync() {
 }
 
 cmd_extra_pin() {
-	local src="" mac="" ifc="" rname ip
+	local src="" mac="" rname ip
+	WAN_PICK=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--src) src=$2; shift 2 ;;
 			--mac) mac=$2; shift 2 ;;
-			--iface) ifc=$2; shift 2 ;;
+			--iface)
+				add_wan_pick "$2" || {
+					echo '{"ok":false,"error":"请选择宽带"}'
+					exit 1
+				}
+				shift 2
+				;;
 			*) shift ;;
 		esac
 	done
-	ok_name "$ifc" || {
+	sort_wan_pick || {
 		echo '{"ok":false,"error":"请选择宽带"}'
 		exit 1
 	}
@@ -463,14 +669,13 @@ cmd_extra_pin() {
 		src=$ip
 		rname=$(pin_name_from_mac "$mac") || rname=""
 	else
-		valid_lan_host_ip "$src" || {
-			cidr=$(lan_cidr)
-			echo "{\"ok\":false,\"error\":\"源 IP 须为与 LAN 同网段（${cidr}）的合法 IPv4 地址\"}"
+		src=$(normalize_pin_src "$src") || {
+			hint=$(lan_cidr_hint)
+			echo "{\"ok\":false,\"error\":\"源地址须为 LAN 网段（${hint}），或这些网段里的主机地址\"}"
 			exit 1
 		}
-		rname=$(pin_name_from_ip "$src") || rname=""
+		rname=$(pin_name_from_src "$src") || rname=""
 	fi
-	ensure_iface_policy "$ifc"
 	ok_name "$rname" || {
 		echo '{"ok":false,"error":"无法生成规则名"}'
 		exit 1
@@ -491,9 +696,8 @@ cmd_extra_pin() {
 	else
 		uci -q delete "mwan3.$rname.lede_mac" >/dev/null 2>&1 || true
 	fi
-	uci set "mwan3.$rname.use_policy=p_$ifc"
-	uci set "mwan3.$rname.sticky=0"
 	uci set "mwan3.$rname.lede_extra=1"
+	apply_rule_wans "$rname" "$WAN_PICK"
 	place_before_default "$rname"
 	uci commit mwan3
 	if ! maybe_reload; then
@@ -505,11 +709,18 @@ cmd_extra_pin() {
 }
 
 cmd_extra_isp() {
-	local set="" ifc="" rname
+	local set="" rname
+	WAN_PICK=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--set) set=$2; shift 2 ;;
-			--iface) ifc=$2; shift 2 ;;
+			--iface)
+				add_wan_pick "$2" || {
+					echo '{"ok":false,"error":"请选择宽带"}'
+					exit 1
+				}
+				shift 2
+				;;
 			*) shift ;;
 		esac
 	done
@@ -517,12 +728,11 @@ cmd_extra_isp() {
 		isp_chinanet|isp_unicom|isp_cmcc|isp_other) ;;
 		*) echo '{"ok":false,"error":"请选择运营商地址库"}'; exit 1 ;;
 	esac
-	ok_name "$ifc" || {
+	sort_wan_pick || {
 		echo '{"ok":false,"error":"请选择宽带"}'
 		exit 1
 	}
-	ensure_iface_policy "$ifc"
-	rname=$(isp_name_from "$set" "$ifc") || rname=""
+	rname=$(isp_name_from "$set" "$WAN_PICK") || rname=""
 	ok_name "$rname" || {
 		echo '{"ok":false,"error":"无法生成规则名"}'
 		exit 1
@@ -533,9 +743,8 @@ cmd_extra_isp() {
 	uci set "mwan3.$rname.proto=all"
 	uci -q delete "mwan3.$rname.src_ip" >/dev/null 2>&1 || true
 	uci set "mwan3.$rname.ipset=$set"
-	uci set "mwan3.$rname.use_policy=p_$ifc"
-	uci set "mwan3.$rname.sticky=0"
 	uci set "mwan3.$rname.lede_extra=1"
+	apply_rule_wans "$rname" "$WAN_PICK"
 	place_before_default "$rname"
 	uci commit mwan3
 	if ! maybe_reload; then
@@ -592,7 +801,7 @@ case "$1" in
 				*) shift ;;
 			esac
 		done
-		valid_lan_host_ip "$ip" && {
+		normalize_pin_src "$ip" >/dev/null && {
 			echo '{"ok":true}'
 			exit 0
 		}
@@ -792,17 +1001,37 @@ for mem in $MEMBERS; do
 	uci add_list "mwan3.balanced.use_member=$mem"
 done
 
-uci set mwan3.default=rule
-uci set mwan3.default.family=ipv4
-uci set mwan3.default.proto=all
-uci set mwan3.default.src_ip="$SRC"
 if [ "$HASH_MODE" = flow ]; then
 	STICKY=0
 fi
-uci set mwan3.default.sticky="$STICKY"
-uci set mwan3.default.timeout="$TIMEOUT"
-uci set mwan3.default.use_policy=balanced
-uci set mwan3.default.lede_auto=1
+write_balance_rule() {
+	local name="$1" src="$2"
+	uci set "mwan3.$name=rule"
+	uci set "mwan3.$name.family=ipv4"
+	uci set "mwan3.$name.proto=all"
+	uci set "mwan3.$name.src_ip=$src"
+	uci set "mwan3.$name.sticky=$STICKY"
+	uci set "mwan3.$name.timeout=$TIMEOUT"
+	uci set "mwan3.$name.use_policy=balanced"
+	uci set "mwan3.$name.lede_auto=1"
+}
+SRC=""
+BALANCE_FIRST=1
+for BALANCE_CIDR in $(lan_cidrs); do
+	if [ "$BALANCE_FIRST" = 1 ]; then
+		write_balance_rule default "$BALANCE_CIDR"
+		BALANCE_FIRST=0
+		SRC=$BALANCE_CIDR
+	else
+		BALANCE_HEX=$(ipv4_hex "${BALANCE_CIDR%/*}") || continue
+		write_balance_rule "df$BALANCE_HEX" "$BALANCE_CIDR"
+		SRC="$SRC $BALANCE_CIDR"
+	fi
+done
+if [ "$BALANCE_FIRST" = 1 ]; then
+	SRC=$(lan_cidr)
+	write_balance_rule default "$SRC"
+fi
 
 uci commit mwan3
 

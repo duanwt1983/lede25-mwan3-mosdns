@@ -9,6 +9,7 @@ import {
 	bandix_wan_rates, bandix_clients_list
 } from '/usr/share/ucode/lede-bandix.uc';
 import { wan_cause } from '/usr/share/ucode/lede-diag.uc';
+import { lan_ifaces } from '/usr/share/ucode/lede-lans.uc';
 
 const STATE = '/tmp/lede-watch.json';
 const RATE_HIST_MAX = 8640;
@@ -143,23 +144,42 @@ function check_arp(ctx, st, now, out) {
 		st.arp.mm = {};
 	if (type(st.arp.flipn) != 'object')
 		st.arp.flipn = {};
-	let neigh = arp_table(self.dev);
+	let neigh = {};
+	let lans = lan_ifaces(ctx);
+	if (length(lans) == 0)
+		lans = [ self ];
+	for (let lan in lans) {
+		let one = arp_table(lan.dev || self.dev);
+		for (let ip in one)
+			neigh[ip] = one[ip];
+	}
 	let leases = {};
 	try { leases = lease_meta(); } catch (e) { leases = {}; }
 	let issues = [];
 	let arp_flag = (!ls.scoped || ls.notify) ? 'alert_arp' : '';
 	if (ls.scoped && !ls.log && !ls.notify)
 		return;
-	if (neigh[self.ip] && neigh[self.ip] != self.mac) {
-		let detail = sprintf('网关 %s 应为 %s，邻居表是 %s', self.ip, self.mac, neigh[self.ip]);
-		ev(out, '严重', '安全', '网关地址被冒充', detail, 'arp-gw', arp_flag);
-		push(issues, { kind: 'gateway', ip: self.ip, mac: neigh[self.ip] });
+	for (let lan in lans) {
+		if (lan.ip == '' || lan.mac == '')
+			continue;
+		if (neigh[lan.ip] && neigh[lan.ip] != lan.mac) {
+			let detail = sprintf('网关 %s 应为 %s，邻居表是 %s', lan.ip, lan.mac, neigh[lan.ip]);
+			ev(out, '严重', '安全', '网关地址被冒充', detail, 'arp-gw-' + lan.ip, arp_flag);
+			push(issues, { kind: 'gateway', ip: lan.ip, mac: neigh[lan.ip] });
+		}
 	}
 	if (type(st.arp.prev2) != 'object')
 		st.arp.prev2 = {};
+	let gwip = {};
+	for (let lan in lans) {
+		if (lan.ip != '')
+			gwip[lan.ip] = true;
+	}
+	if (self.ip != '')
+		gwip[self.ip] = true;
 	for (let ip in neigh) {
 		let mac = neigh[ip];
-		if (ip == self.ip)
+		if (gwip[ip])
 			continue;
 		let L = leases[ip];
 		let lease_mac = (L && L.mac && L.mac != '*' && L.mac != '') ? mac_norm(L.mac) : '';
@@ -415,9 +435,32 @@ function record_bandix_rate_hist(ctx, now) {
 	}
 	if (type(h.series['_lan']) != 'object')
 		h.series['_lan'] = { rx: [], tx: [], lat: [], loss: [] };
-	let lr = bandix_iface_rates(maps, lan_dev);
-	h.series['_lan'].rx = hist_push(h.series['_lan'].rx, lr.down_bps);
-	h.series['_lan'].tx = hist_push(h.series['_lan'].tx, lr.up_bps);
+	let ldown = 0;
+	let lup = 0;
+	let lans = lan_ifaces(ctx);
+	if (length(lans) == 0)
+		lans = [ { dev: lan_dev } ];
+	for (let lan in lans) {
+		let lr = bandix_iface_rates(maps, lan.dev || lan_dev);
+		ldown += +(lr.down_bps || 0);
+		lup += +(lr.up_bps || 0);
+	}
+	h.series['_lan'].rx = hist_push(h.series['_lan'].rx, ldown);
+	h.series['_lan'].tx = hist_push(h.series['_lan'].tx, lup);
+	for (let lan in lans) {
+		if (!lan || lan.name == null || trim(`${lan.name}`) == '')
+			continue;
+		let key = 'lan:' + lan.name;
+		if (type(h.series[key]) != 'object')
+			h.series[key] = { rx: [], tx: [], lat: [], loss: [] };
+		let lr = bandix_iface_rates(maps, lan.dev || '');
+		while (length(h.series[key].rx) < idx)
+			push(h.series[key].rx, 0);
+		while (length(h.series[key].tx) < idx)
+			push(h.series[key].tx, 0);
+		h.series[key].rx = hist_push(h.series[key].rx, +(lr.down_bps || 0));
+		h.series[key].tx = hist_push(h.series[key].tx, +(lr.up_bps || 0));
+	}
 
 	h.t = trim_hist(h.t, RATE_HIST_MAX);
 	for (let name in h.series) {
@@ -937,7 +980,16 @@ export function collect_tick(ctx) {
 			lan_ip = rt.ip;
 	} catch (e) {}
 	let arp = {};
-	try { arp = arp_table(lan_dev); } catch (e) { arp = {}; }
+	try {
+		let lans = lan_ifaces(ctx);
+		if (length(lans) == 0)
+			lans = [ { dev: lan_dev } ];
+		for (let lan in lans) {
+			let one = arp_table(lan.dev || lan_dev);
+			for (let ip in one)
+				arp[ip] = one[ip];
+		}
+	} catch (e) { arp = {}; }
 	let leases = {};
 	try { leases = lease_meta(); } catch (e) { leases = {}; }
 

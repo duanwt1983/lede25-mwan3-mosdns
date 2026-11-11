@@ -5,14 +5,29 @@
 'require view.status.alertmap as AlertMap';
 'require view.status.wanalert-layout as applyWanalertLayout';
 
+function lanZoneHas(name) {
+	const zones = uci.sections('firewall', 'zone') || [];
+	for (let i = 0; i < zones.length; i++) {
+		const zn = zones[i].name || '';
+		if (zn !== 'lan' && !/^lan\d+$/.test(zn))
+			continue;
+		let nets = zones[i].network;
+		if (!Array.isArray(nets))
+			nets = nets ? [ nets ] : [];
+		if (nets.indexOf(name) >= 0)
+			return true;
+	}
+	return false;
+}
+
 function skipWanName(name, proto, device) {
-	if (!name || name === 'loopback' || name === 'lo' || name === 'lan')
+	if (!name || name === 'loopback' || name === 'lo' || name === 'lan' || /^lan\d+$/.test(name) || lanZoneHas(name))
 		return true;
 	if (/_(6|v6)$/i.test(name) || /^wan6/i.test(name))
 		return true;
 	if (proto === 'none' || proto === 'relay')
 		return true;
-	if (device === 'br-lan' || device === 'lo')
+	if (device === 'br-lan' || (device && device.indexOf('br-lan') === 0) || device === 'lo')
 		return true;
 	return false;
 }

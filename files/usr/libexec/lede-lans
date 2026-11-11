@@ -1,0 +1,80 @@
+#!/bin/sh
+# List LAN interfaces: firewall zones named lan / lan2 / …, plus network.lan*.
+# Usage: lede-lans names|devices|cidrs
+
+lan_names() {
+	local z name nets n
+	for z in $(uci show firewall 2>/dev/null | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
+		name=$(uci -q get "firewall.$z.name") || continue
+		case "$name" in
+			lan|lan[0-9]*) ;;
+			*) continue ;;
+		esac
+		nets=$(uci -q get "firewall.$z.network") || continue
+		for n in $nets; do
+			printf '%s\n' "$n"
+		done
+	done
+	uci show network 2>/dev/null | sed -n 's/^network\.\(lan[0-9]*\)=interface$/\1/p'
+}
+
+uniq_names() {
+	awk 'NF && !seen[$0]++'
+}
+
+cidr_of() {
+	local name="$1" ip mask evals
+	ip=$(uci -q get "network.$name.ipaddr" | awk '{print $1}')
+	mask=$(uci -q get "network.$name.netmask")
+	case "$ip" in
+		*/*)
+			printf '%s\n' "$ip"
+			return
+			;;
+	esac
+	ip=$(printf '%s' "$ip" | cut -d/ -f1)
+	[ -n "$ip" ] || return 0
+	[ -n "$mask" ] || mask=255.255.255.0
+	case "$mask" in
+		[0-9]|[12][0-9]|3[0-2])
+			evals=$(ipcalc.sh "$ip/$mask" 2>/dev/null) || true
+			;;
+		*)
+			evals=$(ipcalc.sh "$ip" "$mask" 2>/dev/null) || true
+			;;
+	esac
+	NETWORK=
+	PREFIX=
+	eval "$evals" 2>/dev/null || true
+	if [ -n "$NETWORK" ] && [ -n "$PREFIX" ]; then
+		printf '%s\n' "$NETWORK/$PREFIX"
+	else
+		printf '%s\n' "$ip/24"
+	fi
+}
+
+names=$(lan_names | uniq_names)
+[ -n "$names" ] || names=lan
+
+case "${1:-names}" in
+	names)
+		printf '%s\n' "$names"
+		;;
+	devices)
+		for n in $names; do
+			dev=$(uci -q get "network.$n.device")
+			[ -n "$dev" ] || [ "$n" = lan ] && dev=${dev:-br-lan}
+			[ -n "$dev" ] || continue
+			printf '%s\n' "$dev"
+		done | uniq_names
+		;;
+	cidrs)
+		for n in $names; do
+			cidr_of "$n"
+		done | uniq_names
+		;;
+	*)
+		echo "usage: $0 {names|devices|cidrs}" >&2
+		exit 1
+		;;
+esac

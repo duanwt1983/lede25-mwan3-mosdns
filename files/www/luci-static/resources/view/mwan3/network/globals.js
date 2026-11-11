@@ -180,28 +180,54 @@ function buildLanSubnetFromIpMask(ip, mask) {
 }
 
 function resolveLanSubnetFromUci() {
-	let ip = '';
-	let mask = '';
+	const all = resolveLanSubnetsFromUci();
+	return all.length ? all[0] : null;
+}
+
+function resolveLanSubnetsFromUci() {
+	const out = [];
+	const seen = {};
+	const push = (sub) => {
+		if (!sub || !sub.cidr || seen[sub.cidr])
+			return;
+		seen[sub.cidr] = true;
+		out.push(sub);
+	};
 	uci.sections('network', 'interface').forEach(s => {
 		const n = s['.name'];
-		if (!n)
+		if (!n || (n !== 'lan' && !/^lan\d+$/.test(n)))
 			return;
-		if (n === 'lan' || s.device === 'br-lan' || s.ifname === 'br-lan') {
-			ip = ip || uciFirst(uci.get('network', n, 'ipaddr'));
-			mask = mask || uciFirst(uci.get('network', n, 'netmask'));
-		}
+		push(buildLanSubnetFromIpMask(
+			uci.get('network', n, 'ipaddr'),
+			uci.get('network', n, 'netmask')));
 	});
-	if (!ip) {
-		ip = uciFirst(uci.get('network', 'lan', 'ipaddr'));
-		mask = mask || uciFirst(uci.get('network', 'lan', 'netmask'));
+	if (!out.length) {
+		let ip = uciFirst(uci.get('network', 'lan', 'ipaddr'));
+		let mask = uciFirst(uci.get('network', 'lan', 'netmask'));
+		push(buildLanSubnetFromIpMask(ip, mask));
 	}
-	let sub = buildLanSubnetFromIpMask(ip, mask);
-	if (sub)
-		return sub;
-	const mwan = normalizeCidrOption(uci.get('mwan3', 'default', 'src_ip'));
-	if (mwan)
-		return parseSubnetCidr(mwan);
-	return null;
+	if (!out.length) {
+		const mwan = normalizeCidrOption(uci.get('mwan3', 'default', 'src_ip'));
+		if (mwan)
+			push(parseSubnetCidr(mwan));
+	}
+	return out;
+}
+
+function pinSrcSyntaxOk(src) {
+	if (parseSubnetCidr(src))
+		return true;
+	return IPv4_RE.test(src) && isUnicastHostIpv4(src);
+}
+
+function policyLabel(pol, via) {
+	via = uciFirst(via);
+	if (via)
+		return via.split(/\s+/).filter(Boolean).join(' + ');
+	pol = String(pol || '');
+	if (pol.indexOf('p_') === 0)
+		return pol.slice(2).split('_').filter(Boolean).join(' + ');
+	return pol;
 }
 
 function parseLanSubnetCidr(cidr) {
@@ -248,14 +274,29 @@ function canPinLanHostIp(ip, lan) {
 	return evaluatePinIp(ip, lan).ok;
 }
 
+function lanZoneHas(name) {
+	const zones = uci.sections('firewall', 'zone') || [];
+	for (const z of zones) {
+		const zn = z.name || '';
+		if (zn !== 'lan' && !/^lan\d+$/.test(zn))
+			continue;
+		let nets = z.network;
+		if (!Array.isArray(nets))
+			nets = nets ? [ nets ] : [];
+		if (nets.indexOf(name) >= 0)
+			return true;
+	}
+	return false;
+}
+
 function skipNet(name, proto, device) {
-	if (!name || name === 'loopback' || name === 'lo' || name === 'lan')
+	if (!name || name === 'loopback' || name === 'lo' || name === 'lan' || /^lan\d+$/.test(name) || lanZoneHas(name))
 		return true;
 	if (/_(6|v6)$/i.test(name) || /^wan6/i.test(name))
 		return true;
 	if (proto === 'none' || proto === 'relay')
 		return true;
-	if (device === 'br-lan' || device === 'lo')
+	if (device === 'br-lan' || (device && String(device).indexOf('br-lan') === 0) || device === 'lo')
 		return true;
 	return false;
 }
@@ -266,7 +307,8 @@ return view.extend({
 			uci.load('network'),
 			uci.load('mwan3'),
 			network.getNetworks(),
-			fs.exec('/usr/libexec/lede-mwan3-setup', ['status']).then(r => this.parseJson(r)).catch(() => ({ running: 0 }))
+			fs.exec('/usr/libexec/lede-mwan3-setup', ['status']).then(r => this.parseJson(r)).catch(() => ({ running: 0 })),
+			uci.load('firewall')
 		]).then(data => {
 			if (ui.changes && typeof ui.changes.init === 'function')
 				ui.changes.init();
@@ -275,15 +317,28 @@ return view.extend({
 	},
 
 	syncLanSubnetFromStatus(st) {
-		const cidr = st && st.lan_cidr ? String(st.lan_cidr).trim() : '';
-		this._lanCidr = cidr;
-		if (cidr)
-			this._lanSubnet = parseLanSubnetCidr(cidr) || this._lanSubnet;
-		if (!this._lanSubnet)
-			this._lanSubnet = resolveLanSubnetFromUci();
-		if (this._lanSubnet && this._lanSubnet.cidr)
-			this._lanCidr = this._lanSubnet.cidr;
+		const list = [];
+		const seen = {};
+		const push = (cidr) => {
+			const sub = parseLanSubnetCidr(cidr);
+			if (!sub || !sub.cidr || seen[sub.cidr])
+				return;
+			seen[sub.cidr] = true;
+			list.push(sub);
+		};
+		if (st && Array.isArray(st.lan_cidrs))
+			st.lan_cidrs.forEach(push);
+		if (!list.length && st && st.lan_cidr)
+			push(st.lan_cidr);
+		this._lanSubnets = list.length ? list : resolveLanSubnetsFromUci();
+		this._lanSubnet = this._lanSubnets[0] || null;
+		this._lanCidr = (this._lanSubnet && this._lanSubnet.cidr) || '';
 		return this._lanSubnet;
+	},
+
+	lanCidrText() {
+		const list = (this._lanSubnets || []).map(s => s.cidr).filter(Boolean);
+		return list.length ? list.join('、') : (this._lanCidr || '192.168.8.0/24');
 	},
 
 	refreshLanSubnet(data) {
@@ -296,7 +351,9 @@ return view.extend({
 			const st = this.parseJson(r);
 			return this.syncLanSubnetFromStatus(st);
 		}).catch(() => {
-			this._lanSubnet = resolveLanSubnetFromUci();
+			this._lanSubnets = resolveLanSubnetsFromUci();
+			this._lanSubnet = this._lanSubnets[0] || null;
+			this._lanCidr = (this._lanSubnet && this._lanSubnet.cidr) || '';
 			return this._lanSubnet;
 		});
 	},
@@ -924,7 +981,9 @@ return view.extend({
 		const mac = uci.get('mwan3', name, 'lede_mac') || '';
 		const ipset = uci.get('mwan3', name, 'ipset') || '';
 		const dest = uci.get('mwan3', name, 'dest_ip') || '';
-		const pol = uci.get('mwan3', name, 'use_policy') || '';
+		const pol = policyLabel(
+			uci.get('mwan3', name, 'use_policy') || '',
+			uci.get('mwan3', name, 'lede_ifaces') || '');
 		const isp = {
 			isp_chinanet: _('电信'),
 			isp_unicom: _('联通'),
@@ -955,11 +1014,12 @@ return view.extend({
 			return;
 		}
 		const kind = String((document.getElementById('lb-kind') || {}).value || 'ip');
-		const ifc = String((document.getElementById('lb-rule-wan') || {}).value || '');
-		if (!ifc) {
+		const wans = this.selectedWans();
+		if (!wans.length) {
 			this.fail(null, _('请选择宽带'));
 			return;
 		}
+		const ifaceArg = wans.join(',');
 		let args;
 		if (kind === 'mac') {
 			const mac = String((document.getElementById('lb-pin-mac') || {}).value || '').trim();
@@ -967,19 +1027,19 @@ return view.extend({
 				this.fail(null, _('请填写源 MAC'));
 				return;
 			}
-			args = ['extra', 'pin', '--mac', mac, '--iface', ifc];
+			args = ['extra', 'pin', '--mac', mac, '--iface', ifaceArg];
 		} else if (kind === 'dest') {
 			const set = String((document.getElementById('lb-isp-set') || {}).value || '');
 			if (!set) {
 				this.fail(null, _('请选择目的地址'));
 				return;
 			}
-			args = ['extra', 'isp', '--set', set, '--iface', ifc];
+			args = ['extra', 'isp', '--set', set, '--iface', ifaceArg];
 		} else {
 			const src = String((document.getElementById('lb-pin-val') || {}).value || '').trim();
 			if (!this._pinIpValid)
 				return;
-			args = ['extra', 'pin', '--src', src, '--iface', ifc];
+			args = ['extra', 'pin', '--src', src, '--iface', ifaceArg];
 		}
 		return fs.exec('/usr/libexec/lede-mwan3-setup', args).then(r => {
 			const j = this.parseJson(r);
@@ -993,8 +1053,7 @@ return view.extend({
 		if (!this.hasEnoughWans())
 			return false;
 		const kind = String((document.getElementById('lb-kind') || {}).value || 'ip');
-		const ifc = String((document.getElementById('lb-rule-wan') || {}).value || '');
-		if (!ifc)
+		if (!this.selectedWans().length)
 			return false;
 		if (kind === 'mac') {
 			const mac = String((document.getElementById('lb-pin-mac') || {}).value || '').trim();
@@ -1048,7 +1107,7 @@ return view.extend({
 			this.updateRuleAddButton();
 			return Promise.resolve();
 		}
-		if (!IPv4_RE.test(src) || !isUnicastHostIpv4(src)) {
+		if (!pinSrcSyntaxOk(src)) {
 			this._pinIpValid = false;
 			this.paintPinIpState();
 			this.updateRuleAddButton();
@@ -1097,10 +1156,10 @@ return view.extend({
 			sel.addEventListener('change', L.bind(self.updateRuleAddButton, self));
 			return sel;
 		}
-		const hint = self._lanCidr || (self._lanSubnet && self._lanSubnet.cidr) || '192.168.9.0/24';
+		const hint = self._lanCidr || (self._lanSubnet && self._lanSubnet.cidr) || '192.168.8.0/24';
 		const inp = E('input', {
 			type: 'text', id: 'lb-pin-val', placeholder: hint, 'class': 'lb-ip',
-			title: _('须为 LAN 同网段内可分配给终端的主机 IPv4 地址')
+			title: _('可填 LAN 网段（如 %s），或该网段里的主机地址').format(self.lanCidrText())
 		});
 		inp.addEventListener('input', L.bind(function() {
 			self.schedulePinIpCheck();
@@ -1183,6 +1242,25 @@ return view.extend({
 		const sel = E('select', { id: id, 'class': 'lb-sel' });
 		this.wanChoices().forEach(n => sel.appendChild(E('option', { value: n }, n)));
 		return sel;
+	},
+
+	wanChecks(id) {
+		const box = E('span', { id: id, 'class': 'lb-wan-checks' });
+		this.wanChoices().forEach(n => {
+			const ck = E('input', { type: 'checkbox', value: n });
+			ck.addEventListener('change', L.bind(this.updateRuleAddButton, this));
+			box.appendChild(E('label', { 'class': 'lb-wan-ck' }, [ck, E('span', {}, n)]));
+		});
+		return box;
+	},
+
+	selectedWans() {
+		const box = document.getElementById('lb-rule-wan');
+		if (!box)
+			return [];
+		return Array.prototype.map.call(
+			box.querySelectorAll('input[type="checkbox"]:checked'),
+			el => el.value);
 	},
 
 	hashSelect(val) {
@@ -1391,7 +1469,7 @@ return view.extend({
 
 		const rules = uci.sections('mwan3', 'rule').map(s => this.ruleSummary(s));
 		const kind = E('select', { id: 'lb-kind', 'class': 'lb-sel' }, [
-			E('option', { value: 'ip' }, _('源IP')),
+			E('option', { value: 'ip' }, _('源地址')),
 			E('option', { value: 'mac' }, _('源MAC')),
 			E('option', { value: 'dest' }, _('目的IP'))
 		]);
@@ -1406,8 +1484,7 @@ return view.extend({
 			else
 				this.updateRuleAddButton();
 		}, this));
-		const ruleWan = this.wanSelect('lb-rule-wan');
-		ruleWan.addEventListener('change', L.bind(this.updateRuleAddButton, this));
+		const ruleWan = this.wanChecks('lb-rule-wan');
 		body.appendChild(this.sectionCard(_('分流规则'), E('div', {}, [
 			E('div', { 'class': 'lb-rule-form' }, [
 				kind,
@@ -1710,6 +1787,13 @@ return view.extend({
 					background: var(--cbi-section-bg, var(--background-color-high, #fff)) !important;
 					color: inherit !important; cursor: pointer; border-radius: 4px;
 				}
+				.lb-wan-checks {
+					display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+				}
+				.lb-wan-ck {
+					display: inline-flex; align-items: center; gap: 4px;
+					font-size: 13px; line-height: 1.4; cursor: pointer;
+				}
 				.lb-rule-form {
 					display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
 					margin-bottom: 12px;
@@ -1756,7 +1840,7 @@ return view.extend({
 				.lb-arrow { font-weight: 700; opacity: 0.55; padding: 0 2px; }
 				.lb-k { min-width: 3.2em; font-weight: 600; }
 				.lb-field { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
-				.lb-ip { width: 10.5em; }
+				.lb-ip { width: 14em; }
 				.lb-mac { width: 13.5em; height: 2em; }
 				.lb-num, .lb-ip { height: 2em; }
 				.lb-wrap select.lb-sel:not(.lb-hash-sel) {

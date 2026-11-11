@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=bandix-plus
-PKG_VERSION:=0.1.2
-PKG_RELEASE:=2
+PKG_VERSION:=0.1.3
+PKG_RELEASE:=1
 
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=timsaya
@@ -10,9 +10,9 @@ PKG_MAINTAINER:=timsaya
 # LEDE: count-forwarded-only eBPF patch; binary built on host in diy-part2 (see scripts/build-bandix-plus-patched.sh).
 # LEDE_BANDIX_COUNT_FORWARDED:=1
 
-PKG_SOURCE:=v0.1.2.tar.gz
+PKG_SOURCE:=v0.1.3.tar.gz
 PKG_SOURCE_URL:=https://github.com/timsaya/bandix-plus/archive/refs/tags
-PKG_HASH:=ae1179018a709b46455c551c46a2b6ffc458aad2f276999c82f13e2a569362f3
+PKG_HASH:=13315f1af079f3e74d6040c46d2b1c189fbb632774fd9a69eee0557090b2aee0
 
 include $(INCLUDE_DIR)/package.mk
 

@@ -45,4 +45,4 @@ else
 fi
 [ -f "$PATCHED_BIN" ] || { echo "ERROR: bandix-plus patched binary not built" >&2; exit 1; }
 
-echo "bandix-plus: patched build ready (PKG_RELEASE 2, count-forwarded-only)"
+echo "bandix-plus: patched build ready (v0.1.3, count-forwarded-only)"

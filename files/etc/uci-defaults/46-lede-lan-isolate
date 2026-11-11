@@ -1,0 +1,17 @@
+#!/bin/sh
+# Interfaces in a lan / lan2 / … zone must not forward to each other.
+# Each of those zones still forwards to wan. Input and output stay as they are,
+# so DHCP, DNS, LuCI and the router's own dial-out (区域接入) keep working.
+set +e
+i=0
+while uci -q get "firewall.@zone[$i]" >/dev/null 2>&1; do
+	name=$(uci -q get "firewall.@zone[$i].name")
+	case "$name" in
+		lan|lan[0-9]|lan[0-9][0-9])
+			uci -q set "firewall.@zone[$i].forward=REJECT"
+			;;
+	esac
+	i=$((i + 1))
+done
+uci commit firewall
+exit 0

@@ -1,5 +1,8 @@
 #!/bin/sh
-[ "$INTERFACE" = lan ] || exit 0
+case "$INTERFACE" in
+	lan|lan[0-9]|lan[0-9][0-9]) ;;
+	*) exit 0 ;;
+esac
 [ "$ACTION" = ifup ] || [ "$ACTION" = ifupdate ] || exit 0
 [ -x /usr/libexec/lede-mgmt-bind ] && /usr/libexec/lede-mgmt-bind
 exit 0

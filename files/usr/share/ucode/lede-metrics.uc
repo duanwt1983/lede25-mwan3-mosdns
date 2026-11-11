@@ -678,8 +678,8 @@ export function repair_rate_hist(h) {
 			if (type(s) != 'object')
 				continue;
 			let pick = function(arr) {
-				if (type(arr) != 'array' || i >= length(arr))
-					return 0;
+				if (type(arr) != 'array' || i >= length(arr) || arr[i] == null)
+					return null;
 				return +arr[i];
 			};
 			push(out_s[name].rx, pick(s.rx));
@@ -775,7 +775,7 @@ export function slice_rate_hist(h, win, max_pts) {
 			push(out_t, +t[use]);
 			for (let name in series) {
 				let s = series[name];
-				let rx = 0, tx = 0, lat = 0, loss = 0;
+				let rx = null, tx = null, lat = null, loss = null;
 				if (type(s) == 'object') {
 					let ra = type(s.rx) == 'array' ? s.rx : [];
 					let ta = type(s.tx) == 'array' ? s.tx : [];
@@ -784,17 +784,17 @@ export function slice_rate_hist(h, win, max_pts) {
 					let k = p;
 					while (k < q) {
 						let ix = sel[k];
-						let rv = ix < length(ra) ? +ra[ix] : 0;
-						let tv = ix < length(ta) ? +ta[ix] : 0;
-						let lv = ix < length(la) ? +la[ix] : 0;
-						let ov = ix < length(lo) ? +lo[ix] : 0;
-						if (rv > rx)
+						let rv = (ix < length(ra) && ra[ix] != null) ? +ra[ix] : null;
+						let tv = (ix < length(ta) && ta[ix] != null) ? +ta[ix] : null;
+						let lv = (ix < length(la) && la[ix] != null) ? +la[ix] : null;
+						let ov = (ix < length(lo) && lo[ix] != null) ? +lo[ix] : null;
+						if (rv != null && (rx == null || rv > rx))
 							rx = rv;
-						if (tv > tx)
+						if (tv != null && (tx == null || tv > tx))
 							tx = tv;
-						if (lv > lat)
+						if (lv != null && (lat == null || lv > lat))
 							lat = lv;
-						if (ov > loss)
+						if (ov != null && (loss == null || ov > loss))
 							loss = ov;
 						k++;
 					}

@@ -3,6 +3,7 @@
 import { cursor } from 'uci';
 import { readfile, writefile, popen, stat } from 'fs';
 import { bandix_port, bandix_load } from '/usr/share/ucode/lede-bandix.uc';
+import { is_lan_dev } from '/usr/share/ucode/lede-lans.uc';
 
 const TRACK_PATH = '/tmp/lede-autolimit-track.json';
 const ACTIVE_TMP = '/tmp/lede-autolimit-active.json';
@@ -481,6 +482,7 @@ function lan_devices(cfg) {
 	if (!bj || !bj.data || type(bj.data.devices) != 'array')
 		return { ok: false, devices: [] };
 	let want = trim(cfg.iface || 'br-lan');
+	let all_lans = (want == '' || want == 'br-lan');
 	let out = [];
 	for (let dev in bj.data.devices) {
 		if (type(dev) != 'object')
@@ -488,7 +490,10 @@ function lan_devices(cfg) {
 		if (dev.online != true)
 			continue;
 		let iface = device_iface(dev);
-		if (want != '' && iface != '' && iface != want)
+		if (all_lans) {
+			if (iface != '' && !is_lan_dev(iface))
+				continue;
+		} else if (want != '' && iface != '' && iface != want)
 			continue;
 		let mac = trim(dev.mac || '');
 		if (mac == '')

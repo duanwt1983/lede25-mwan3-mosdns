@@ -136,15 +136,16 @@ function ensureScopedCss() {
 		type: 'text/css',
 		href: L.resource('bandix_plus/status.css', '?v=53')
 	}));
-	if (document.getElementById('topo-bplus-layout-css'))
+	if (document.getElementById('topo-bplus-layout-css-v54'))
 		return;
-	document.head.appendChild(E('style', { id: 'topo-bplus-layout-css' }, [
+	document.head.appendChild(E('style', { id: 'topo-bplus-layout-css-v54' }, [
 		'.topo-bandix-devlist{margin-top:14px;}',
 		'.topo-bandix-devlist .bplus-panel{margin:0;}',
 		'.topo-bandix-devlist .bplus-device-toolbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 10px;}',
 		'.topo-bandix-devlist .bplus-devices-search{min-width:12em;}',
 		'.topo-bandix-devlist .topo-bplus-page-nav{margin-left:auto;display:inline-flex;gap:8px;align-items:center;}',
-		'.topo-bandix-devlist .table-wrapper{overflow:auto;max-width:100%;}'
+		'.topo-bandix-devlist .table-wrapper{overflow:auto;max-width:100%;}',
+		'.topo-bandix-devlist tr.topo-lan-group td{font-weight:700;padding-top:10px;}'
 	].join('')));
 }
 
@@ -160,8 +161,8 @@ return baseclass.extend({
 	_limitFilter: 'all',
 	_page: 1,
 	_pageSize: 20,
-	_sortKey: 'ipv4',
-	_sortAsc: true,
+	_sortKey: 'rate_down',
+	_sortAsc: false,
 	_displayMode: 'simple',
 	_el: {},
 	_reqSeq: 0,
@@ -526,6 +527,39 @@ return baseclass.extend({
 		});
 	},
 
+	_ifaceRank: function(name) {
+		name = String(name || '');
+		if (name === 'br-lan' || name === 'lan') return 0;
+		if (name === 'br_lan2' || name === 'br-lan2' || name === 'lan2') return 1;
+		if (!name) return 9;
+		return 2;
+	},
+
+	_groupedDevices: function(list) {
+		var self = this;
+		var buckets = {};
+		var names = [];
+		list.forEach(function(d) {
+			var name = deviceIfaceName(d) || '';
+			if (!buckets[name]) {
+				buckets[name] = [];
+				names.push(name);
+			}
+			buckets[name].push(d);
+		});
+		names.sort(function(a, b) {
+			var ra = self._ifaceRank(a);
+			var rb = self._ifaceRank(b);
+			if (ra !== rb) return ra - rb;
+			return String(a).localeCompare(String(b));
+		});
+		var flat = [];
+		names.forEach(function(name) {
+			self._sortedDevices(buckets[name]).forEach(function(d) { flat.push(d); });
+		});
+		return flat;
+	},
+
 	_sortedDevices: function(list) {
 		var self = this;
 		var key = this._sortKey;
@@ -540,6 +574,8 @@ return baseclass.extend({
 			else if (key === 'down_bytes') { av = sumDownBytes(a.cumulative); bv = sumDownBytes(b.cumulative); }
 			else { av = deviceIfaceName(a); bv = deviceIfaceName(b); }
 			var cmp = compareVal(av, bv);
+			if (cmp === 0 && (key === 'rate_down' || key === 'rate_up'))
+				cmp = compareVal(sumDownBps(a.metrics) + sumUpBps(a.metrics), sumDownBps(b.metrics) + sumUpBps(b.metrics));
 			if (cmp === 0) cmp = compareVal(a.mac || '', b.mac || '');
 			return self._sortAsc ? cmp : -cmp;
 		});
@@ -594,7 +630,7 @@ return baseclass.extend({
 			E('th', {}, [ '操作' ])
 		]) ]);
 
-		var list = this._sortedDevices(this._filteredDevices());
+		var list = this._groupedDevices(this._filteredDevices());
 		var online = 0;
 		for (var oi = 0; oi < list.length; oi++)
 			if (list[oi].online) online++;
@@ -618,8 +654,16 @@ return baseclass.extend({
 		}
 
 		var det = this._displayMode === 'detailed';
+		var prevIface = null;
 		for (var i = 0; i < pageList.length; i++) {
 			var d = pageList[i];
+			var groupName = deviceIfaceName(d) || '未归入网段';
+			if (groupName !== prevIface) {
+				prevIface = groupName;
+				body.appendChild(E('tr', { 'class': 'topo-lan-group' }, [
+					E('td', { 'colspan': '11' }, [ groupName ])
+				]));
+			}
 			var met = d.metrics || {};
 			var cum = d.cumulative || {};
 			var host = (d.hostname && d.hostname !== '-') ? String(d.hostname) : '—';

@@ -1,0 +1,24 @@
+#!/bin/sh
+# When another LAN comes up, let bandix count it. Existing br-lan stays listed.
+[ "$ACTION" = ifup ] || exit 0
+[ -x /usr/libexec/lede-lans ] || exit 0
+[ -x /etc/init.d/bandix-plus ] || exit 0
+
+hit=0
+for n in $(/usr/libexec/lede-lans names); do
+	[ "$n" = "$INTERFACE" ] && hit=1
+done
+[ "$hit" = 1 ] || exit 0
+
+dev=$(uci -q get "network.$INTERFACE.device")
+[ -n "$dev" ] || exit 0
+
+cur=$(uci -q get bandix_plus.general.iface)
+for d in $cur; do
+	[ "$d" = "$dev" ] && exit 0
+done
+
+uci -q add_list bandix_plus.general.iface="$dev"
+uci commit bandix_plus
+/etc/init.d/bandix-plus restart >/dev/null 2>&1 &
+exit 0

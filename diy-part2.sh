@@ -586,7 +586,7 @@ for p in Path(".").glob("**/rpcd/acl.d/luci-mod-status-index.json"):
         continue
     ubus = idx.setdefault("read", {}).setdefault("ubus", {})
     methods = ubus.get("wanmonitor") or []
-    for extra in ("snapshot", "layout_get"):
+    for extra in ("snapshot", "layout_get", "pulse", "rate_hist"):
         if extra not in methods:
             methods.append(extra)
     ubus["wanmonitor"] = methods
@@ -944,6 +944,8 @@ echo "overlay OK: lede-theme-page.js (single copy, avoids opkg clash)"
 assert_grep 'paintStatus' "$_LEDE_FILES/www/luci-static/resources/view/status/autolimit.js"
 assert_grep 'autolimit_status' "$_LEDE_FILES/usr/share/ucode/lede-autolimit.uc"
 assert_grep 'bplus_iface_is_lan' "$_LEDE_FILES/usr/share/ucode/lede-bandix.uc"
+assert_grep 'lan_ifaces' "$_LEDE_FILES/usr/share/ucode/lede-lans.uc"
+assert_grep 'is_lan_dev' "$_LEDE_FILES/usr/share/ucode/lede-bandix.uc"
 assert_grep "option data_dir '/data/bandix-plus'" "$_LEDE_FILES/etc/config/bandix_plus"
 assert_grep "data_dir='/data/bandix-plus'" "$_LEDE_FILES/etc/uci-defaults/40-bandix-plus"
 _BANDIX_PLUS_MK="package/bandix-plus/Makefile"
@@ -996,7 +998,7 @@ assert_grep "depends('pushplus_enabled', '1')" "$_LEDE_FILES/www/luci-static/res
 assert_grep 'function sendAlertTest' "$_LEDE_FILES/www/luci-static/resources/view/status/alertmap.js"
 assert_grep 'wanalert-push-row' "$_LEDE_FILES/www/luci-static/resources/view/status/wanalert-layout.js"
 assert_grep '官网链接' "$_LEDE_FILES/www/luci-static/resources/view/status/wanalert-layout.js"
-assert_grep 'LINK_IDLE_BPS' "$_LEDE_FILES/www/luci-static/resources/view/status/index.js"
+assert_grep 'lan-client-table' "$_LEDE_FILES/www/luci-static/resources/view/status/index.js"
 assert_grep "option pushplus_enabled '0'" "$_LEDE_FILES/etc/config/wanalert"
 assert_grep 'seed pushplus_wechat 1' "$_LEDE_FILES/etc/uci-defaults/50-wanalert-alert-flags"
 for _bad in \
@@ -1085,7 +1087,9 @@ assert_grep 'hwinfo_refresh' "$_LEDE_FILES/www/luci-static/resources/view/status
 assert_grep 'hwinfo_refresh' "$_LEDE_FILES/usr/share/rpcd/acl.d/luci-app-wan-monitor.json"
 assert_grep 'lede-hwinfo' "$_LEDE_FILES/etc/init.d/lede-hwinfo"
 assert_absent '宽带监控' "$_LEDE_FILES/usr/share/luci/menu.d/luci-app-wan-monitor.json"
-assert_grep 'xiaomi-phone' "$_LEDE_FILES/www/luci-static/resources/view/status/index.js"
+assert_grep 'net-board' "$_LEDE_FILES/www/luci-static/resources/view/status/index.js"
+assert_grep 'collect_lans' "$_LEDE_FILES/usr/libexec/rpcd/wanmonitor"
+assert_grep "'lan:'" "$_LEDE_FILES/usr/share/ucode/lede-watch.uc"
 assert_overlay 'www/luci-static/resources/vendor/topo-icons/client-xiaomi-phone.svg'
 assert_overlay 'www/luci-static/resources/vendor/topo-icons/client-huawei-ap.svg'
 assert_overlay 'www/luci-static/resources/vendor/topo-icons/client-nvr.svg'

@@ -54,17 +54,34 @@ function dnsmasqSid() {
 	return secs.length ? secs[0]['.name'] : null;
 }
 
-function lanMask(ifcName) {
-	return uci.get('network', ifcName, 'netmask') || '255.255.255.0';
+function firstVal(v) {
+	if (Array.isArray(v))
+		return v.length ? v[0] : '';
+	return v || '';
 }
 
-function lanIp(ifcName) {
-	return uci.get('network', ifcName, 'ipaddr');
+function lanMask(ifcName, ifc) {
+	let typed = '';
+	try {
+		if (ifc && ifc.formvalue)
+			typed = firstVal(ifc.formvalue(ifcName, 'netmask'));
+	} catch (e) {}
+	return typed || firstVal(uci.get('network', ifcName, 'netmask')) || '255.255.255.0';
+}
+
+function lanIp(ifcName, ifc) {
+	let typed = '';
+	try {
+		if (ifc && ifc.formvalue)
+			typed = firstVal(ifc.formvalue(ifcName, 'ipaddr'));
+	} catch (e) {}
+	return typed || firstVal(uci.get('network', ifcName, 'ipaddr'));
 }
 
 return L.Class.extend({
 	attach(ss, ifc) {
-		if (!ss || !ifc || ifc.getName() !== 'lan')
+		const name = ifc && ifc.getName ? ifc.getName() : '';
+		if (!ss || !ifc || name === 'loopback' || name === 'lo')
 			return;
 
 		const hideStock = child => {
@@ -116,8 +133,8 @@ return L.Class.extend({
 		so.datatype = 'ip4addr';
 		so.optional = true;
 		so.cfgvalue = function(section_id) {
-			const ip = lanIp(ifcName);
-			const mask = lanMask(ifcName);
+			const ip = lanIp(ifcName, ifc);
+			const mask = lanMask(ifcName, ifc);
 			const start = Number(uci.get('dhcp', section_id, 'start') || 100);
 			const base = netBase(ip, mask);
 			if (base == null)
@@ -132,8 +149,8 @@ return L.Class.extend({
 		so.datatype = 'ip4addr';
 		so.optional = true;
 		so.cfgvalue = function(section_id) {
-			const ip = lanIp(ifcName);
-			const mask = lanMask(ifcName);
+			const ip = lanIp(ifcName, ifc);
+			const mask = lanMask(ifcName, ifc);
 			const start = Number(uci.get('dhcp', section_id, 'start') || 100);
 			const limit = Number(uci.get('dhcp', section_id, 'limit') || 150);
 			const base = netBase(ip, mask);
@@ -145,22 +162,22 @@ return L.Class.extend({
 			if (!value)
 				return true;
 			const startIp = this.section.formvalue(section_id, '_pool_start');
-			const mask = this.section.formvalue(section_id, '_pool_mask') || lanMask(ifcName);
-			const ip = lanIp(ifcName);
+			const mask = this.section.formvalue(section_id, '_pool_mask') || lanMask(ifcName, ifc);
+			const ip = lanIp(ifcName, ifc);
 			const base = netBase(ip, mask);
 			const a = ip2n(startIp), b = ip2n(value), m = ip2n(mask);
 			if (base == null || a == null || b == null || m == null)
 				return _('请填写有效的起始和结束地址');
 			if (((a & m) >>> 0) !== base || ((b & m) >>> 0) !== base)
-				return _('起始/结束地址必须在 LAN 网段内');
+				return _('起始/结束地址必须在该接口网段内');
 			if (b < a)
 				return _('结束地址不能小于起始地址');
 			return true;
 		};
 		so.write = function(section_id, value) {
 			const startIp = this.section.formvalue(section_id, '_pool_start');
-			const mask = this.section.formvalue(section_id, '_pool_mask') || lanMask(ifcName);
-			const ip = lanIp(ifcName);
+			const mask = this.section.formvalue(section_id, '_pool_mask') || lanMask(ifcName, ifc);
+			const ip = lanIp(ifcName, ifc);
 			const base = netBase(ip, mask);
 			const a = ip2n(startIp), b = ip2n(value);
 			if (base == null || a == null || b == null || b < a)
@@ -170,10 +187,10 @@ return L.Class.extend({
 		};
 
 		so = ss.taboption('ipv4', form.Value, '_pool_mask', _('掩码'),
-			_('写入 LAN 接口。客户端默认也用这个掩码。'));
+			_('写入这个接口。客户端默认也用这个掩码。'));
 		so.datatype = 'ip4addr';
 		so.optional = true;
-		so.cfgvalue = () => lanMask(ifcName);
+		so.cfgvalue = () => lanMask(ifcName, ifc);
 		so.write = function(section_id, value) {
 			if (value)
 				uci.set('network', ifcName, 'netmask', value);
@@ -184,7 +201,7 @@ return L.Class.extend({
 			_('留空 = 路由器 LAN 地址。'));
 		so.datatype = 'ip4addr';
 		so.optional = true;
-		so.placeholder = lanIp(ifcName) || '192.168.9.1';
+		so.placeholder = lanIp(ifcName, ifc) || '';
 		so.cfgvalue = function(section_id) {
 			return optValues(section_id, '3')[0] || '';
 		};

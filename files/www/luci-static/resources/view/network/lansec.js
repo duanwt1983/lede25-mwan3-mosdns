@@ -489,15 +489,15 @@ return view.extend({
 
 		let s = mPolicy.section(form.NamedSection, 'main', 'main', _('总开关'));
 		s.addremove = false;
-		s.description = _('控制是否启用本页全部防护，以及作用在哪一个局域网网桥上。');
+		s.description = _('控制是否启用本页全部防护。防火墙区域 lan、lan2 等上的网桥都会保护。');
 
 		let o = s.option(form.Flag, 'enabled', _('启用局域网安全'));
 		o.default = o.disabled;
 		o.rmempty = false;
 		o.description = _('开启后，按下面三项策略保护局域网；关闭则全部不生效。');
 
-		o = s.option(form.Value, 'iface', _('监听网桥'),
-			_('需要保护的局域网网桥，通常是 br-lan。'));
+		o = s.option(form.Value, 'iface', _('额外监听网桥'),
+			_('lan / lan2 等接口会自动保护。这里只在还要多保护一块网桥时填写，默认 br-lan 已包含在内。'));
 		o.default = 'br-lan';
 		o.rmempty = false;
 

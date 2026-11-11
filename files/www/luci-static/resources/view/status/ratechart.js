@@ -19,12 +19,19 @@ function fmtBit(bps) {
 	bps = Number(bps) || 0;
 	if (!isFinite(bps) || bps < 0)
 		bps = 0;
-	const mbps = bps / 1e6;
-	if (mbps >= 100)
-		return mbps.toFixed(1) + ' Mbps';
-	if (mbps >= 1)
+	if (bps >= 1e9)
+		return (bps / 1e9).toFixed(1) + ' Gbps';
+	if (bps >= 1e6) {
+		const mbps = bps / 1e6;
+		if (mbps >= 100)
+			return mbps.toFixed(0) + ' Mbps';
+		if (mbps >= 10)
+			return mbps.toFixed(1) + ' Mbps';
 		return mbps.toFixed(2) + ' Mbps';
-	return mbps.toFixed(3) + ' Mbps';
+	}
+	if (bps >= 1e3)
+		return (bps / 1e3).toFixed(bps >= 10000 ? 0 : 1) + ' Kbps';
+	return Math.round(bps) + ' bps';
 }
 
 function fmtBitFull(bps) {
@@ -107,9 +114,83 @@ function xOf(i, n, box) {
 	return box.x + (i / (n - 1)) * box.w;
 }
 
-function polyPoints(arr, max, box) {
+function xAt(ts, t0, t1, box) {
+	if (!(t1 > t0) || !isFinite(Number(ts)))
+		return box.x;
+	let f = (Number(ts) - t0) / (t1 - t0);
+	if (f < 0)
+		f = 0;
+	if (f > 1)
+		f = 1;
+	return box.x + f * box.w;
+}
+
+function isMissing(v) {
+	return v == null || v === '' || !isFinite(Number(v));
+}
+
+function lastSample(arr) {
+	for (let i = (arr || []).length - 1; i >= 0; i--) {
+		if (!isMissing(arr[i]))
+			return { i: i, v: Number(arr[i]) };
+	}
+	return null;
+}
+
+/* 没有采样的点留空，线段在这里断开，不把空值画成 0。 */
+function polySegments(arr, max, box, times, t0, t1, yFn) {
 	const n = arr.length;
-	return arr.map((v, i) => xOf(i, n, box).toFixed(1) + ',' + yOf(v, max, box).toFixed(1)).join(' ');
+	const timed = times && t1 > t0;
+	const parts = [];
+	let cur = [];
+	const flush = function() {
+		if (cur.length >= 2)
+			parts.push(cur.join(' '));
+		else if (cur.length === 1)
+			parts.push(cur[0] + ' ' + cur[0]);
+		cur = [];
+	};
+	for (let i = 0; i < n; i++) {
+		if (isMissing(arr[i])) {
+			flush();
+			continue;
+		}
+		const x = timed ? xAt(times[i], t0, t1, box) : xOf(i, n, box);
+		const y = yFn ? yFn(arr[i]) : yOf(arr[i], max, box);
+		cur.push(x.toFixed(1) + ',' + y.toFixed(1));
+	}
+	flush();
+	return parts;
+}
+
+/* Bandix Plus draws each sample across the width, peak at the top, with a fill under the stroke. */
+function areaSeries(plot, arr, max, box, color) {
+	const n = arr.length;
+	if (n < 2)
+		return;
+	const pts = [];
+	for (let i = 0; i < n; i++) {
+		const v = isMissing(arr[i]) ? 0 : Number(arr[i]);
+		pts.push(xOf(i, n, box).toFixed(1) + ',' + yOf(v, max, box).toFixed(1));
+	}
+	const yb = (box.y + box.h).toFixed(1);
+	const area = pts.join(' ') + ' ' +
+		xOf(n - 1, n, box).toFixed(1) + ',' + yb + ' ' +
+		xOf(0, n, box).toFixed(1) + ',' + yb;
+	plot.appendChild(svgEl('polygon', {
+		points: area,
+		fill: color,
+		opacity: '0.16',
+		stroke: 'none'
+	}));
+	plot.appendChild(svgEl('polyline', {
+		fill: 'none',
+		stroke: color,
+		'stroke-width': '1.2',
+		'stroke-linejoin': 'round',
+		'stroke-linecap': 'round',
+		points: pts.join(' ')
+	}));
 }
 
 function bindHover(wrap, svg, box) {
@@ -134,24 +215,41 @@ function bindHover(wrap, svg, box) {
 		const sx = (ev.clientX - rec.left) * (W / rec.width);
 		const box = inner(seriesHasLat(spec.series));
 		const n = spec.t.length;
-		let i = Math.round(((sx - box.x) / box.w) * (n - 1));
-		if (i < 0)
+		const win = spec.window;
+		const timed = win && win.end > win.start;
+		let i;
+		if (timed) {
+			const ts = win.start + ((sx - box.x) / box.w) * (win.end - win.start);
 			i = 0;
-		if (i > n - 1)
-			i = n - 1;
+			let best = Infinity;
+			for (let j = 0; j < n; j++) {
+				const d = Math.abs(spec.t[j] - ts);
+				if (d < best) {
+					best = d;
+					i = j;
+				}
+			}
+		} else {
+			i = Math.round(((sx - box.x) / box.w) * (n - 1));
+			if (i < 0)
+				i = 0;
+			if (i > n - 1)
+				i = n - 1;
+		}
 		wrap._hovering = true;
-		cursor.setAttribute('x1', xOf(i, n, box).toFixed(1));
-		cursor.setAttribute('x2', xOf(i, n, box).toFixed(1));
+		const cx = timed ? xAt(spec.t[i], win.start, win.end, box) : xOf(i, n, box);
+		cursor.setAttribute('x1', cx.toFixed(1));
+		cursor.setAttribute('x2', cx.toFixed(1));
 		cursor.setAttribute('opacity', '1');
 		const span = spec.t[n - 1] - spec.t[0];
 		const when = span >= 12 * 3600 ? fmtWhenLong(spec.t[i]) : fmtWhen(spec.t[i]);
 		const lines = [when];
 		(spec.series || []).forEach(s => {
 			const lab = s.label ? s.label + ' ' : '';
-			lines.push(lab + '下行 ' + fmtBitFull(s.rx && s.rx[i]));
-			lines.push(lab + '上行 ' + fmtBitFull(s.tx && s.tx[i]));
+			lines.push(lab + '下行 ' + (isMissing(s.rx && s.rx[i]) ? '—' : fmtBitFull(s.rx[i])));
+			lines.push(lab + '上行 ' + (isMissing(s.tx && s.tx[i]) ? '—' : fmtBitFull(s.tx[i])));
 			if (Array.isArray(s.lat) && s.lat.length)
-				lines.push(lab + '延时 ' + fmtMs(s.lat[i]));
+				lines.push(lab + '延时 ' + (isMissing(s.lat[i]) ? '—' : fmtMs(s.lat[i])));
 		});
 		tip.textContent = lines.join('\n');
 		tip.style.display = 'block';
@@ -227,7 +325,7 @@ function draw(wrap, spec) {
 		(s.tx || []).forEach(v => { if (v > rawMax) rawMax = v; });
 		(s.lat || []).forEach(v => { if (v > latRaw) latRaw = v; });
 	});
-	const max = niceMax(rawMax);
+	const max = Math.max(1, rawMax);
 	const latMax = hasLat ? niceMax(Math.max(10, latRaw)) : 1;
 	const grid = wrap._grid;
 	const plot = wrap._plot;
@@ -299,6 +397,7 @@ function draw(wrap, spec) {
 		const frac = tickN === 1 ? 0 : k / (tickN - 1);
 		const i = n <= 1 ? 0 : Math.round(frac * (n - 1));
 		const x = n <= 1 ? box.x : xOf(i, n, box);
+		const ts = n ? t[i] : 0;
 		const lab = svgEl('text', {
 			x: x.toFixed(1),
 			y: String(H - 8),
@@ -307,43 +406,43 @@ function draw(wrap, spec) {
 			fill: 'currentColor',
 			opacity: '.72'
 		});
-		lab.textContent = n ? (span >= 12 * 3600 ? fmtWhenLong(t[i]) : fmtWhen(t[i])) : '';
+		lab.textContent = n ? (span >= 12 * 3600 ? fmtWhenLong(ts) : fmtWhen(ts)) : '';
 		axis.appendChild(lab);
 	}
 
 	if (n >= 2) {
 		series.forEach(s => {
-			const rx = (s.rx && s.rx.length) ? s.rx : [0, 0];
-			const tx = (s.tx && s.tx.length) ? s.tx : [0, 0];
-			const down = svgEl('polyline', {
-				fill: 'none',
-				stroke: s.color || '#16a34a',
-				'stroke-width': '2.1',
-				points: polyPoints(rx, max, box)
-			});
-			const up = svgEl('polyline', {
-				fill: 'none',
-				stroke: s.colorTx || s.color || '#2563eb',
-				'stroke-width': '2.1',
-				'stroke-dasharray': '6 4',
-				points: polyPoints(tx, max, box)
-			});
-			plot.appendChild(down);
-			plot.appendChild(up);
+			const rx = s.rx || [];
+			const tx = s.tx || [];
+			areaSeries(plot, tx, max, box, s.colorTx || s.color || '#2563eb');
+			areaSeries(plot, rx, max, box, s.color || '#16a34a');
 			if (Array.isArray(s.lat) && s.lat.length >= 2) {
-				const latLine = svgEl('polyline', {
-					fill: 'none',
-					stroke: s.colorLat || COL_LAT,
-					'stroke-width': '1.7',
-					'stroke-dasharray': '2 3',
-					points: polyPoints(s.lat, latMax, box)
-				});
-				plot.appendChild(latLine);
+				const latPts = [];
+				for (let i = 0; i < s.lat.length; i++) {
+					if (isMissing(s.lat[i]))
+						continue;
+					latPts.push(xOf(i, n, box).toFixed(1) + ',' + yOf(s.lat[i], latMax, box).toFixed(1));
+				}
+				if (latPts.length >= 2) {
+					plot.appendChild(svgEl('polyline', {
+						fill: 'none',
+						stroke: s.colorLat || COL_LAT,
+						'stroke-width': '1',
+						'stroke-linejoin': 'miter',
+						'stroke-linecap': 'butt',
+						points: latPts.join(' ')
+					}));
+				}
 			}
 			if (series.length !== 1)
 				return;
-			const lastRx = Number(rx[rx.length - 1]) || 0;
-			const lastTx = Number(tx[tx.length - 1]) || 0;
+			const marks = wrap._spec && wrap._spec.marks;
+			const rxLast = lastSample(rx);
+			const txLast = lastSample(tx);
+			const lastRx = marks && marks.rx != null ? Number(marks.rx) : (rxLast ? rxLast.v : 0);
+			const lastTx = marks && marks.tx != null ? Number(marks.tx) : (txLast ? txLast.v : 0);
+			if (!rxLast && !txLast && !(marks && (marks.rx != null || marks.tx != null)))
+				return;
 			let yRx = yOf(lastRx, max, box);
 			let yTx = yOf(lastTx, max, box);
 			if (Math.abs(yRx - yTx) < 14) {
@@ -353,32 +452,37 @@ function draw(wrap, spec) {
 					yRx = Math.min(box.y + box.h, yTx + 14);
 			}
 			const lx = box.x + box.w + 8;
-			const downLab = svgEl('text', {
-				x: String(lx), y: String(yRx + 3),
-				'text-anchor': 'start',
-				'font-size': '11',
-				'font-weight': '700',
-				fill: s.color || '#16a34a',
-				stroke: 'var(--background-color-high, #fff)',
-				'stroke-width': '3',
-				'paint-order': 'stroke'
-			});
-			downLab.textContent = fmtBitFull(lastRx);
-			const upLab = svgEl('text', {
-				x: String(lx), y: String(yTx + 3),
-				'text-anchor': 'start',
-				'font-size': '11',
-				'font-weight': '700',
-				fill: s.colorTx || s.color || '#2563eb',
-				stroke: 'var(--background-color-high, #fff)',
-				'stroke-width': '3',
-				'paint-order': 'stroke'
-			});
-			upLab.textContent = fmtBitFull(lastTx);
-			axis.appendChild(downLab);
-			axis.appendChild(upLab);
-			if (Array.isArray(s.lat) && s.lat.length) {
-				const lastLat = Number(s.lat[s.lat.length - 1]) || 0;
+			if (rxLast || (marks && marks.rx != null)) {
+				const downLab = svgEl('text', {
+					x: String(lx), y: String(yRx + 3),
+					'text-anchor': 'start',
+					'font-size': '11',
+					'font-weight': '700',
+					fill: s.color || '#16a34a',
+					stroke: 'var(--background-color-high, #fff)',
+					'stroke-width': '3',
+					'paint-order': 'stroke'
+				});
+				downLab.textContent = (marks && marks.label ? marks.label + ' ' : '') + fmtBitFull(lastRx);
+				axis.appendChild(downLab);
+			}
+			if (txLast || (marks && marks.tx != null)) {
+				const upLab = svgEl('text', {
+					x: String(lx), y: String(yTx + 3),
+					'text-anchor': 'start',
+					'font-size': '11',
+					'font-weight': '700',
+					fill: s.colorTx || s.color || '#2563eb',
+					stroke: 'var(--background-color-high, #fff)',
+					'stroke-width': '3',
+					'paint-order': 'stroke'
+				});
+				upLab.textContent = (marks && marks.label ? marks.label + ' ' : '') + fmtBitFull(lastTx);
+				axis.appendChild(upLab);
+			}
+			const latLast = lastSample(s.lat);
+			if (latLast) {
+				const lastLat = latLast.v;
 				const latLab = svgEl('text', {
 					x: String(box.x - 6),
 					y: String(yOf(lastLat, latMax, box) + 3),

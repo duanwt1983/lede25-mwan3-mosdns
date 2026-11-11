@@ -3,6 +3,7 @@
 import { cursor } from 'uci';
 import { readfile, writefile, popen } from 'fs';
 import { trim } from '/usr/share/ucode/lede-metrics.uc';
+import { is_lan_dev, lan_ifaces } from '/usr/share/ucode/lede-lans.uc';
 
 const BPLUS_CACHE = '/tmp/lede-bandix-snap.json';
 const BPLUS_CACHE_TTL = 4;
@@ -49,7 +50,7 @@ function bplus_iface_is_lan(iface) {
 	if (zone == 'lan')
 		return true;
 	let ifname = trim(`${iface.ifname || ''}`);
-	return ifname == 'br-lan';
+	return is_lan_dev(ifname);
 }
 
 /* Bandix 接口: up=Inbound/RX, down=Outbound/TX。
@@ -192,13 +193,23 @@ export function bandix_clients_list(bj, lan_ip) {
 		return { clients, online, leases: 0 };
 
 	let seen = {};
+	let gw = {};
+	if (lan_ip != '')
+		gw[lan_ip] = true;
+	try {
+		let ctx = cursor();
+		for (let lan in lan_ifaces(ctx)) {
+			if (lan.ip != '')
+				gw[lan.ip] = true;
+		}
+	} catch (e) {}
 	let devs = bj.data.devices || [];
 	for (let i = 0; i < length(devs); i++) {
 		let dev = devs[i];
 		if (type(dev) != 'object')
 			continue;
 		let iface = dev.logical_iface || '';
-		if (iface != '' && iface != 'br-lan')
+		if (iface != '' && !is_lan_dev(iface))
 			continue;
 		let mac = lc(dev.mac || '');
 		if (mac && seen[mac])
@@ -213,7 +224,7 @@ export function bandix_clients_list(bj, lan_ip) {
 				}
 			}
 		}
-		if (lan_ip != '' && ip == lan_ip)
+		if (ip != '' && gw[ip])
 			continue;
 		if (!mac && !ip)
 			continue;
@@ -232,6 +243,7 @@ export function bandix_clients_list(bj, lan_ip) {
 			ip: ip,
 			hostname: label,
 			name: label,
+			iface: trim(`${dev.logical_iface || dev.iface || dev.ifname || ''}`),
 			online: true,
 			rx_bytes: 0,
 			tx_bytes: 0,
@@ -300,8 +312,24 @@ export function bandix_rate_meta(bj, wans, lan_dev, clients) {
 		let r = bandix_iface_rates(maps, w.device || '');
 		tip[w.name] = { rx: r.down_bps, tx: r.up_bps, lat: 0 };
 	}
-	let lr = bandix_iface_rates(maps, lan_dev || 'br-lan');
-	tip._lan = { rx: lr.down_bps, tx: lr.up_bps, lat: 0 };
+	let down = 0;
+	let up = 0;
+	let summed = false;
+	try {
+		let ctx = cursor();
+		for (let lan in lan_ifaces(ctx)) {
+			let r = bandix_iface_rates(maps, lan.dev || '');
+			down += +(r.down_bps || 0);
+			up += +(r.up_bps || 0);
+			summed = true;
+		}
+	} catch (e) {}
+	if (!summed) {
+		let lr = bandix_iface_rates(maps, lan_dev || 'br-lan');
+		down = +(lr.down_bps || 0);
+		up = +(lr.up_bps || 0);
+	}
+	tip._lan = { rx: down, tx: up, lat: 0 };
 	if (type(clients) == 'array') {
 		for (let c in clients) {
 			let down = +(c.down_bps || 0);

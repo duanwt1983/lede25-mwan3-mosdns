@@ -106,14 +106,45 @@ function normMacLine(line) {
 	return { mac: mac, name: name || '白名单' };
 }
 
-function fetchBrLanMac() {
-	return fs.exec('ip', [ 'link', 'show', 'dev', 'br-lan' ]).then(function(res) {
-		const m = String(res.stdout || '').match(/link\/ether\s+([0-9a-f:]{17})/i);
-		return m ? m[1].toLowerCase() : '';
-	}).catch(function() { return ''; });
+function lanBridgeList() {
+	return uci.load(['network', 'firewall']).then(function() {
+		const devs = {};
+		const add = function(n) {
+			if (!n)
+				return;
+			const dev = uci.get('network', n, 'device') || (n === 'lan' ? 'br-lan' : '');
+			if (dev)
+				devs[dev] = n;
+		};
+		(uci.sections('firewall', 'zone') || []).forEach(function(z) {
+			const zn = z.name || '';
+			if (zn !== 'lan' && !/^lan\d+$/.test(zn))
+				return;
+			let nets = z.network;
+			if (!Array.isArray(nets))
+				nets = nets ? [ nets ] : [];
+			nets.forEach(add);
+		});
+		(uci.sections('network', 'interface') || []).forEach(function(s) {
+			const n = s['.name'];
+			if (n === 'lan' || /^lan\d+$/.test(n))
+				add(n);
+		});
+		if (!Object.keys(devs).length)
+			devs['br-lan'] = 'lan';
+		const jobs = Object.keys(devs).map(function(dev) {
+			return fs.exec('ip', [ 'link', 'show', 'dev', dev ]).then(function(res) {
+				const m = String(res.stdout || '').match(/link\/ether\s+([0-9a-f:]{17})/i);
+				return m ? { name: devs[dev] || dev, mac: m[1].toLowerCase() } : null;
+			}).catch(function() { return null; });
+		});
+		return Promise.all(jobs).then(function(rows) {
+			return rows.filter(function(r) { return r && r.mac; });
+		});
+	});
 }
 
-function whitelistToText(brLanMac) {
+function whitelistToText(bridges) {
 	const lines = [ WL_HEADER ];
 	const seen = {};
 	uci.sections('lede-autolimit', 'whitelist').forEach(function(sid) {
@@ -124,8 +155,12 @@ function whitelistToText(brLanMac) {
 		seen[mac] = true;
 		lines.push((name || '白名单') + ' ' + mac);
 	});
-	if (brLanMac && !seen[brLanMac])
-		lines.push('br-lan ' + brLanMac);
+	(bridges || []).forEach(function(br) {
+		if (br.mac && !seen[br.mac]) {
+			seen[br.mac] = true;
+			lines.push((br.name || 'lan') + ' ' + br.mac);
+		}
+	});
 	return lines.join('\n') + '\n';
 }
 
@@ -415,14 +450,14 @@ return view.extend({
 			'首行注释说明格式；保存后写入 UCI 白名单。');
 		oWl.rows = 20;
 		oWl.cfgvalue = function() {
-			return fetchBrLanMac().then(function(brLanMac) {
-				return whitelistToText(brLanMac);
+			return lanBridgeList().then(function(bridges) {
+				return whitelistToText(bridges);
 			});
 		};
 		oWl.write = function(section_id, formvalue) {
 			const next = String(formvalue || '').replace(/\r\n/g, '\n');
-			return fetchBrLanMac().then(function(brLanMac) {
-				const cur = whitelistToText(brLanMac);
+			return lanBridgeList().then(function(bridges) {
+				const cur = whitelistToText(bridges);
 				if (cur === next || cur === next + '\n')
 					return;
 				applyWhitelistText(next);

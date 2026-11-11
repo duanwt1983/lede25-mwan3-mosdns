@@ -1,57 +1,89 @@
 #!/bin/sh
-# Bind Dropbear and LAN nginx to the LAN IPv4 only. WAN HTTPS (10443)
-# stays on lede-wan-https / wan-https.conf.
+# Listen for LuCI on every LAN address (lan, lan2, …). WAN is not included.
+# WAN HTTPS on 10443 stays in lede-wan-https / wan-https.conf.
+# Dropbear stays on the first LAN interface. The WAN zone still rejects input.
+# nginx start runs init_lan, which only keeps addresses on interfaces that
+# currently have carrier. The UCI list is rewritten afterwards and uci.conf
+# is patched so an address on a link-down LAN still answers.
 set +e
-LAN_IP=$(uci -q get network.lan.ipaddr)
-[ -n "$LAN_IP" ] || exit 0
-case "$LAN_IP" in
-	*[!0-9.]*) exit 0 ;;
-esac
 
-chg=0
-for sid in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.]*\)=dropbear$/\1/p'); do
-	[ "$(uci -q get "dropbear.$sid.Interface")" = lan ] && continue
-	uci -q set "dropbear.$sid.Interface=lan"
-	chg=1
-done
-if [ "$chg" = 1 ]; then
-	uci commit dropbear
-	if [ -x /etc/init.d/dropbear ]; then
-		/etc/init.d/dropbear reload >/dev/null 2>&1 || /etc/init.d/dropbear restart >/dev/null 2>&1 || true
-	fi
-fi
+lan_ips() {
+	uci show network 2>/dev/null | sed -n "s/^network\.\(lan[0-9]*\)=interface$/\1/p" | while read -r name; do
+		ip=$(uci -q get "network.${name}.ipaddr")
+		case "$ip" in
+			''|*[!0-9.]*) continue ;;
+		esac
+		ip -4 addr show 2>/dev/null | grep -q "inet ${ip}/" || continue
+		printf '%s\n' "$ip"
+	done
+}
 
-ngx=0
-if uci -q get nginx._lan >/dev/null 2>&1; then
-	want443="${LAN_IP}:443 ssl default_server"
-	cur=$(uci -q get nginx._lan.listen)
-	if [ "$cur" != "$want443" ]; then
+IPS=$(lan_ips | awk 'NF && !seen[$0]++')
+[ -n "$IPS" ] || exit 0
+
+write_uci() {
+	if uci -q get nginx._lan >/dev/null 2>&1; then
 		uci -q delete nginx._lan.listen
 		uci -q delete nginx._lan.listen2
-		uci add_list nginx._lan.listen="$want443"
-		ngx=1
+		n=0
+		for ip in $IPS; do
+			n=$((n + 1))
+			if [ "$n" -eq 1 ]; then
+				uci add_list nginx._lan.listen="${ip}:443 ssl default_server"
+			else
+				uci add_list nginx._lan.listen="${ip}:443 ssl"
+			fi
+		done
 	fi
-fi
-if uci -q get nginx._redirect2ssl >/dev/null 2>&1; then
-	want80="${LAN_IP}:80"
-	cur=$(uci -q get nginx._redirect2ssl.listen)
-	if [ "$cur" != "$want80" ]; then
+	if uci -q get nginx._redirect2ssl >/dev/null 2>&1; then
 		uci -q delete nginx._redirect2ssl.listen
-		uci add_list nginx._redirect2ssl.listen="$want80"
-		ngx=1
+		for ip in $IPS; do
+			uci add_list nginx._redirect2ssl.listen="${ip}:80"
+		done
 	fi
-fi
-if [ "$ngx" = 1 ]; then
 	uci commit nginx
-fi
-# Keep /etc/nginx/uci.conf in sync even when UCI already has the LAN IP.
-# Do not run nginx-util init_lan here: it can rewrite listen from a stale
-# generated file (e.g. leftover 192.168.8.1 after LAN IP change).
-if [ -f /etc/nginx/uci.conf ]; then
-	sed -i -E "s/listen[[:space:]]+[0-9.]+(:443 ssl default_server)/listen ${LAN_IP}\\1/" /etc/nginx/uci.conf
-	sed -i -E "s/listen[[:space:]]+[0-9.]+(:80[[:space:];])/listen ${LAN_IP}\\1/" /etc/nginx/uci.conf
-fi
+}
+
+patch_conf() {
+	conf=/etc/nginx/uci.conf
+	[ -f "$conf" ] || return 1
+	awk -v ips="$IPS" '
+		function emit(port,    n, i, a) {
+			n = split(ips, a, " ")
+			for (i = 1; i <= n; i++) {
+				if (port == 443 && i == 1)
+					print "\t\tlisten " a[i] ":443 ssl default_server;"
+				else if (port == 443)
+					print "\t\tlisten " a[i] ":443 ssl;"
+				else
+					print "\t\tlisten " a[i] ":80;"
+			}
+		}
+		/^[[:space:]]*server \{ #see uci show '\''nginx\._lan'\''/ { s="lan" }
+		/^[[:space:]]*server \{ #see uci show '\''nginx\._redirect2ssl'\''/ { s="red" }
+		/^[[:space:]]*}/ { s="" }
+		s != "" && /^[[:space:]]*listen / { next }
+		s == "lan" && /^[[:space:]]*access_log / { emit(443); s="lan-done" }
+		s == "red" && /^[[:space:]]*return / { emit(80) }
+		{ print }
+	' "$conf" > "$conf.new" && mv "$conf.new" "$conf"
+}
+
+need=0
+for ip in $IPS; do
+	grep -q "listen ${ip}:443" /etc/nginx/uci.conf 2>/dev/null || need=1
+	grep -q "listen ${ip}:80" /etc/nginx/uci.conf 2>/dev/null || need=1
+done
+[ "$need" = 1 ] || exit 0
+
+write_uci
 if [ -x /etc/init.d/nginx ]; then
 	/etc/init.d/nginx restart >/dev/null 2>&1 || /etc/init.d/nginx start >/dev/null 2>&1 || true
+fi
+# init_lan may have dropped an address on a link-down LAN. Put the full list back.
+write_uci
+patch_conf
+if [ -x /usr/sbin/nginx ] && /usr/sbin/nginx -t -c /etc/nginx/uci.conf -g 'daemon off;' >/dev/null 2>&1; then
+	/usr/sbin/nginx -s reload >/dev/null 2>&1 || true
 fi
 exit 0
