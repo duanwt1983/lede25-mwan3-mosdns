@@ -794,6 +794,7 @@ for _rel in \
   etc/init.d/isp-ip-update \
   etc/config/isp-ip \
   usr/libexec/mosdns-fix-dns-forward \
+  www/luci-static/resources/view/mosdns/update.js \
   usr/libexec/lede-mwan3-setup \
   lib/functions/lede-mwan3.sh \
   www/luci-static/resources/view/mwan3/ispupdate.js \
@@ -932,6 +933,15 @@ assert_grep 'luci.ispip' "$_LEDE_FILES/usr/share/rpcd/acl.d/luci-mwan3-isp.json"
 assert_grep 'sync-cron' "$_LEDE_FILES/usr/libexec/isp-ip-update"
 assert_grep "option enabled '0'" "$_LEDE_FILES/etc/config/mosdns"
 assert_grep '/etc/init.d/mosdns enable' "$_LEDE_FILES/etc/uci-defaults/zzz-mosdns-custom"
+assert_grep 'sawLog' "$_LEDE_FILES/www/luci-static/resources/view/mosdns/update.js"
+assert_grep 'mosdns.log' "$_LEDE_FILES/usr/libexec/mosdns-fix-dns-forward"
+_MOSDNS_RPC=$(find package/luci-app-mosdns -name luci.mosdns -type f 2>/dev/null | head -n 1 || true)
+[ -n "$_MOSDNS_RPC" ] || { echo "ERROR: luci.mosdns not installed in luci-app-mosdns package"; exit 1; }
+assert_grep '/tmp/mosdns-update.log' "$_MOSDNS_RPC"
+_MOSDNS_UPD=$(find package/luci-app-mosdns -path '*/view/mosdns/update.js' -type f 2>/dev/null | head -n 1 || true)
+[ -n "$_MOSDNS_UPD" ] || { echo "ERROR: mosdns update.js not installed in luci-app-mosdns package"; exit 1; }
+assert_grep 'sawLog' "$_MOSDNS_UPD"
+echo "package OK: $_MOSDNS_RPC"
 _MWAN3_TAB_PKG=$(find package/luci-app-mwan3 \
   -path '*/menu.d/zzz-luci-mwan3-tab.json' -type f 2>/dev/null | head -n 1 || true)
 [ -n "$_MWAN3_TAB_PKG" ] || _MWAN3_TAB_PKG=$(find package/luci-app-mwan3 \

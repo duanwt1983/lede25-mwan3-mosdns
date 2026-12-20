@@ -52,7 +52,13 @@ if [ -x /etc/init.d/mosdns ]; then
 		echo "WARN: mosdns init missing stale-process guard (run mosdns-fix-dns-forward)"
 	grep -q 'gen-config-custom' /etc/init.d/mosdns || \
 		fail "mosdns init not hooked to gen-config-custom"
+	grep -q 'rm -rf /tmp/log/mosdns\*' /etc/init.d/mosdns && \
+		fail "mosdns init deletes the database update log on reload"
 fi
+grep -q '/tmp/mosdns-update.log' /usr/share/rpcd/ucode/luci.mosdns || \
+	fail "mosdns update log is still under /tmp/log"
+grep -q 'sawLog' /www/luci-static/resources/view/mosdns/update.js || \
+	fail "mosdns update page does not stop when the log disappears"
 
 [ -x /etc/init.d/isp-ip-update ] || fail "missing init.d isp-ip-update"
 /etc/init.d/isp-ip-update enabled >/dev/null 2>&1 || \

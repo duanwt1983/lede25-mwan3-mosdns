@@ -63,5 +63,10 @@ if ! grep -q 'do not use killall mosdns' "$f"; then
 	' "$f" > "$f.new" && mv "$f.new" "$f"
 fi
 
+# start_service used to wipe /tmp/log/mosdns*, including the database update log.
+if grep -q 'rm -rf /tmp/log/mosdns\*' "$f"; then
+	sed -i 's|rm -rf /tmp/log/mosdns\*|rm -f /tmp/log/mosdns.log|' "$f"
+fi
+
 chmod 755 "$f"
 exit 0

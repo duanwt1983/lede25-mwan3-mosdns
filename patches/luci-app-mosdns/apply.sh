@@ -31,9 +31,17 @@ rm -f "$APP/root/usr/share/mosdns/gen-config-custom" \
 echo "dropped luci-app-mosdns gen-config-custom (provided by mosdns-mwan)"
 
 VIEW="$APP/htdocs/luci-static/resources/view/mosdns"
+if [ ! -d "$VIEW" ] && [ -d "$APP/root/www/luci-static/resources/view/mosdns" ]; then
+	VIEW="$APP/root/www/luci-static/resources/view/mosdns"
+fi
 if [ -d "$VIEW" ] && [ -f "$SRC/custom.js" ]; then
 	cp "$SRC/custom.js" "$VIEW/custom.js"
 	echo "installed custom.js"
+fi
+UPDATE_JS="$SRC/../../files/www/luci-static/resources/view/mosdns/update.js"
+if [ -d "$VIEW" ] && [ -f "$UPDATE_JS" ]; then
+	cp "$UPDATE_JS" "$VIEW/update.js"
+	echo "installed update.js"
 fi
 if [ -f "$VIEW/logs.js" ]; then
 	python3 - "$VIEW/logs.js" <<'PY'
@@ -113,6 +121,9 @@ t = t.replace(
     "if (configfile && configfile != '/var/etc/mosdns.json') {",
     "if (configfile && configfile != '/var/etc/mosdns.yaml' && configfile != '/var/etc/mosdns.json') {",
 )
+# start_service deletes /tmp/log/mosdns*. The update log must live outside that glob,
+# otherwise the page never sees UPDATE_FINISHED and keeps spinning.
+t = t.replace("/var/log/mosdns_update.log", "/tmp/mosdns-update.log")
 p.write_text(t, encoding="utf-8")
 print("patched", p)
 PY
@@ -316,13 +327,18 @@ if '127.0.0.1#${listen_port:-5335}"' not in t and needle in t:
 if "mkdir -p /var/log" not in t:
     t = t.replace(
         "\trm -rf /tmp/log/mosdns*\n",
-        "\trm -rf /tmp/log/mosdns*\n"
+        "\trm -f /tmp/log/mosdns.log\n"
         "\tmkdir -p /var/log /etc/mosdns\n"
         '\t: > "${log_file:-/var/log/mosdns.log}"\n'
         "\t[ -s /etc/mosdns/cache.dump ] || { [ -f /usr/share/mosdns/cache.dump ] && cp -a /usr/share/mosdns/cache.dump /etc/mosdns/cache.dump; }\n",
         1,
     )
     print("init.d mosdns: keep log/cache dump files")
+# The update log used to live in /tmp/log and matched this glob. Reloading mosdns
+# deleted it, so the update page never saw UPDATE_FINISHED.
+if "\trm -rf /tmp/log/mosdns*\n" in t:
+    t = t.replace("\trm -rf /tmp/log/mosdns*\n", "\trm -f /tmp/log/mosdns.log\n", 1)
+    print("init.d mosdns: keep database update log across reload")
 if "gen-config-custom" not in t and old in t:
     t = t.replace(old, new, 1)
     print("patched generator hook", p)
