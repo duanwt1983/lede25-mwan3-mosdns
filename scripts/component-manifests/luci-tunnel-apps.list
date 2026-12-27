@@ -1,0 +1,7 @@
+# 远程 LuCI 打开终端 / ddns-go。nginx 模板在 etc/nginx/conf.d，LuCI 视图改走同源路径。
+etc/nginx/conf.d/20-lede-ttyd.locations
+etc/nginx/conf.d/21-lede-ddns-go.locations
+etc/uci-defaults/51-lede-luci-tunnel-apps
+www/luci-static/resources/view/ttyd/term.js
+www/luci-static/resources/view/ddns-go/ddns-go.js
+www/luci-static/resources/view/ddns-go/config.js

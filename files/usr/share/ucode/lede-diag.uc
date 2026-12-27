@@ -63,6 +63,219 @@ function kmsg_stamp(line) {
 	return m ? +m[1] : -1;
 }
 
+function mem_kb_text(kb) {
+	kb = +kb;
+	if (!(kb > 0))
+		return '';
+	if (kb >= 1048576)
+		return sprintf('%.2f GB', kb / 1048576.0);
+	if (kb >= 1024)
+		return sprintf('%d MB', int((kb + 512) / 1024));
+	return sprintf('%d KB', int(kb));
+}
+
+function oom_info(body) {
+	let info = null;
+	let m = match(body, /^(\S+) invoked oom-killer/);
+	if (m) {
+		info = { kind: 'invoke', invoker: m[1] };
+		if (match(body, /order=0/))
+			info.page = true;
+		return info;
+	}
+	m = match(body, /oom-kill:.*task=([^,]+),pid=([0-9]+)/);
+	if (m)
+		return { kind: 'pick', name: m[1], pid: m[2] };
+	m = match(body, /Out of memory: Killed process ([0-9]+) \(([^)]+)\)/);
+	if (!m)
+		m = match(body, /Out of memory: Kill process ([0-9]+) \(([^)]+)\)/);
+	if (!m)
+		return null;
+	info = { kind: 'kill', pid: m[1], name: m[2] };
+	m = match(body, /anon-rss:([0-9]+)kB/);
+	if (m)
+		info.rss = m[1];
+	m = match(body, /file-rss:([0-9]+)kB/);
+	if (m)
+		info.file = m[1];
+	return info;
+}
+
+function page_kb() {
+	let p = popen('getconf PAGESIZE 2>/dev/null', 'r');
+	let n = 4096;
+	if (p) {
+		let s = trim(p.read('all') || '');
+		p.close();
+		if (match(s, /^[0-9]+$/))
+			n = +s;
+	}
+	let kb = int(n / 1024);
+	return kb > 0 ? kb : 4;
+}
+
+function mem_numbers() {
+	let total = 0, avail = 0;
+	for (let line in split(readfile('/proc/meminfo') || '', '\n')) {
+		let m = match(line, /^MemTotal:\s+([0-9]+)/);
+		if (m)
+			total = +m[1];
+		m = match(line, /^MemAvailable:\s+([0-9]+)/);
+		if (m)
+			avail = +m[1];
+	}
+	let used = total > avail ? total - avail : 0;
+	return { total, used };
+}
+
+function rank_merge(rows) {
+	let by = {};
+	let names = [];
+	for (let r in rows) {
+		if (!r || !r.name || r.name == '')
+			continue;
+		if (by[r.name] == null) {
+			by[r.name] = 0;
+			push(names, r.name);
+		}
+		by[r.name] += +r.kb || 0;
+	}
+	let out = [];
+	for (let name in names)
+		push(out, { name, kb: by[name] });
+	return out;
+}
+
+function rank_top(rows, limit) {
+	rows = rank_merge(rows);
+	let out = [];
+	for (let n = 0; n < limit; n++) {
+		let best = -1, bi = -1;
+		for (let i = 0; i < length(rows); i++) {
+			if (rows[i] == null)
+				continue;
+			if (rows[i].kb > best) {
+				best = rows[i].kb;
+				bi = i;
+			}
+		}
+		if (bi < 0 || best <= 0)
+			break;
+		push(out, rows[bi]);
+		rows[bi] = null;
+	}
+	return out;
+}
+
+function rank_text(rows) {
+	let top = rank_top(rows, 6);
+	if (length(top) == 0)
+		return '';
+	let s = '占用从高到低：';
+	for (let i = 0; i < length(top); i++) {
+		if (i > 0)
+			s += '、';
+		s += sprintf('%s %s', top[i].name, mem_kb_text(top[i].kb));
+	}
+	return s;
+}
+
+function mem_rank_now() {
+	let rows = [];
+	let dirs = lsdir('/proc') || [];
+	for (let d in dirs) {
+		if (!match(d, /^[0-9]+$/))
+			continue;
+		let st = readfile('/proc/' + d + '/status') || '';
+		let name = '';
+		let rss = 0;
+		for (let line in split(st, '\n')) {
+			let m = match(line, /^Name:\s+(\S+)/);
+			if (m)
+				name = m[1];
+			m = match(line, /^VmRSS:\s+([0-9]+)/);
+			if (m)
+				rss = +m[1];
+		}
+		if (name != '' && rss > 0)
+			push(rows, { name, kb: rss });
+	}
+	return rows;
+}
+
+function oom_rank_dump() {
+	let text = cmd_out('dmesg 2>/dev/null', 160000);
+	let lines = split(text, '\n');
+	let start = -1;
+	for (let i = 0; i < length(lines); i++) {
+		if (index(lines[i], 'invoked oom-killer') >= 0)
+			start = i;
+	}
+	if (start < 0)
+		return [];
+	let kb = page_kb();
+	let rows = [];
+	for (let i = start + 1; i < length(lines); i++) {
+		let body = strip_kstamp(lines[i]);
+		if (match(body, /invoked oom-killer|Out of memory:/))
+			break;
+		let m = match(body, /^\[\s*[0-9]+\]\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+([0-9]+)\s+.*\s(\S+)\s*$/);
+		if (!m)
+			continue;
+		push(rows, { name: m[2], kb: (+m[1]) * kb });
+	}
+	return rows;
+}
+
+export function mem_situation(exhausted, killed_name, killed_kb) {
+	let n = mem_numbers();
+	let used = exhausted ? n.total : n.used;
+	let detail = sprintf('物理内存：%s，实际使用：%s',
+		n.total > 0 ? mem_kb_text(n.total) : '未知',
+		used > 0 ? mem_kb_text(used) : '未知');
+	if (exhausted)
+		detail += '（当时已用尽）';
+	let rows = exhausted ? oom_rank_dump() : [];
+	if (length(rows) == 0)
+		rows = mem_rank_now();
+	if (exhausted && killed_name && killed_name != '' && +killed_kb > 0) {
+		let found = false;
+		for (let r in rows) {
+			if (r.name == killed_name)
+				found = true;
+		}
+		if (!found)
+			push(rows, { name: killed_name, kb: +killed_kb });
+	}
+	let rank = rank_text(rows);
+	if (rank != '')
+		detail += '，' + rank;
+	detail += '。';
+	return detail;
+}
+
+function oom_detail(oom) {
+	return mem_situation(true, oom.name || '', oom.rss || 0);
+}
+
+function oom_merge(oom, info) {
+	if (!oom)
+		oom = {};
+	if (info.invoker)
+		oom.invoker = info.invoker;
+	if (info.page)
+		oom.page = true;
+	if (info.name) {
+		oom.name = info.name;
+		oom.pid = info.pid;
+	}
+	if (info.rss)
+		oom.rss = info.rss;
+	if (info.file)
+		oom.file = info.file;
+	return oom;
+}
+
 export function format_kmsg(line) {
 	let raw = trim(line);
 	let body = strip_kstamp(raw);
@@ -71,7 +284,6 @@ export function format_kmsg(line) {
 	m = match(body, /^traps:\s+(\S+)\[(\d+)\]\s+general protection fault/);
 	if (m) {
 		let name = m[1];
-		let pid = m[2];
 		let libm = match(body, / in ([A-Za-z0-9._+-]+\.so)/);
 		if (!libm)
 			libm = match(body, / in ([A-Za-z0-9._+-]+)/);
@@ -82,7 +294,7 @@ export function format_kmsg(line) {
 			title: logish ? '读日志进程崩溃' : '用户进程崩溃',
 			level: '中等',
 			cat: '内核',
-			detail: sprintf('程序 %s（进程号 %s）触发内存保护错误后退出%s。这是用户态崩溃，不是内核死机，也不等于内存条或硬盘坏了；转发和拨号一般不受影响。同一程序反复出现，多半是该程序自己的缺陷或并发读日志。', name, pid, libtxt),
+			detail: sprintf('程序 %s 触发内存保护错误后退出%s。这是该程序自己出错，不是整机死机，转发和拨号一般不受影响。', name, libtxt),
 			raw
 		};
 	}
@@ -95,42 +307,42 @@ export function format_kmsg(line) {
 			title: '用户进程崩溃',
 			level: '中等',
 			cat: '内核',
-			detail: sprintf('程序 %s（进程号 %s）段错误退出。一般是该程序的问题，不是整机内核崩溃。', m[1], m[2]),
+			detail: sprintf('程序 %s 自己出错后退出。一般不影响整机。', m[1]),
 			raw
 		};
 
 	if (match(body, /Kernel panic/i))
-		return { title: '内核崩溃', level: '严重', cat: '内核', detail: '内核自己停机了，设备会重启。原文：' + body, raw };
+		return { title: '内核崩溃', level: '严重', cat: '内核', detail: '内核停止运行，设备随后会重启。', raw };
 	if (match(body, /Oops:/))
-		return { title: '内核 Oops', level: '严重', cat: '内核', detail: '内核执行出错。原文：' + body, raw };
+		return { title: '内核出错', level: '严重', cat: '内核', detail: '内核执行出错，设备可能不稳定。', raw };
 	if (match(body, /BUG: /))
-		return { title: '内核 BUG', level: '严重', cat: '内核', detail: body, raw };
+		return { title: '内核出错', level: '严重', cat: '内核', detail: '内核发现内部错误。', raw };
 	if (match(body, /soft lockup|hard LOCKUP|hung_task|Blocked for more than|Watchdog detected/i))
-		return { title: '内核卡住', level: '严重', cat: '内核', detail: '某个任务长时间无响应。原文：' + body, raw };
+		return { title: '内核卡住', level: '严重', cat: '内核', detail: '有任务长时间没有响应。', raw };
 	if (match(body, /Machine Check|mce:|Hardware Error|AER:.*Uncorrected/i))
-		return { title: '硬件报错', level: '严重', cat: '硬件', detail: body, raw };
+		return { title: '硬件报错', level: '严重', cat: '硬件', detail: '硬件报告了错误，需要检查内存、处理器或扩展卡。', raw };
 	if (match(body, /thermal trip|critical temperature/i))
-		return { title: '温度保护', level: '严重', cat: '硬件', detail: body, raw };
+		return { title: '温度保护', level: '严重', cat: '硬件', detail: '温度达到保护阈值，设备可能降频或关机。', raw };
 
-	m = match(body, /Out of memory: Kill process (\d+) \(([^\)]+)\)/);
-	if (m)
+	let oom = oom_info(body);
+	if (oom)
 		return {
-			title: '内存不够杀进程',
+			title: '内存耗尽',
 			level: '中等',
 			cat: '内核',
-			detail: sprintf('系统内存耗尽，内核杀掉了 %s（进程号 %s）。该查谁占内存。', m[2], m[1]),
+			detail: oom_detail(oom),
 			raw
 		};
 	if (match(body, /oom-kill|Out of memory/i))
-		return { title: '内存不够', level: '中等', cat: '内核', detail: body, raw };
+		return { title: '内存耗尽', level: '中等', cat: '内核', detail: mem_situation(true, '', 0), raw };
 
 	if (match(body, /nf_conntrack: table full/i))
-		return { title: '连接跟踪表满', level: '中等', cat: '内核', detail: '同时连接太多，可能影响转发。' + (length(body) > 80 ? '' : ' ' + body), raw };
+		return { title: '连接跟踪表满', level: '中等', cat: '内核', detail: '同时连接太多，可能影响转发。', raw };
 
 	if (match(body, /I\/O error|EXT4-fs error|XFS \(.*\): error|unrecovered read error|Buffer I\/O error|Remounting filesystem read-only/i))
-		return { title: '磁盘读写出错', level: '严重', cat: '硬件', detail: body, raw };
+		return { title: '磁盘读写出错', level: '严重', cat: '硬件', detail: '磁盘读写失败，文件系统可能已变成只读。', raw };
 	if (match(body, /ata[0-9].*FAILED|NVMe.*timeout/i))
-		return { title: '磁盘控制器异常', level: '严重', cat: '硬件', detail: body, raw };
+		return { title: '磁盘控制器异常', level: '严重', cat: '硬件', detail: '磁盘控制器超时或报告失败。', raw };
 
 	if (match(body, /F2FS-fs.*Magic Mismatch|Unknown parameter 'discard'/))
 		return {
@@ -149,11 +361,11 @@ export function format_kmsg(line) {
 			raw
 		};
 	if (match(body, /exFAT-fs|ntfs3\(|failed to recognize|Primary boot signature is not NTFS|try to read out of volume/))
-		return { title: '磁盘分区无法识别', level: '一般', cat: '内核', detail: '这块分区不是当前内核识别的文件系统（或分区表对不上），不是整机崩溃。' + body, raw };
+		return { title: '磁盘分区无法识别', level: '一般', cat: '内核', detail: '这块分区不是当前系统能识别的文件系统，不是整机崩溃。', raw };
 	if (m)
-		return { title: 'USB 设备拔出', level: '一般', cat: '内核', detail: body, raw };
+		return { title: 'USB 设备拔出', level: '一般', cat: '内核', detail: '有 USB 设备被拔出。', raw };
 	if (match(body, /new (high-speed|SuperSpeed|full-speed) USB|USB device found/i))
-		return { title: 'USB 设备接入', level: '一般', cat: '内核', detail: body, raw };
+		return { title: 'USB 设备接入', level: '一般', cat: '内核', detail: '有 USB 设备接入。', raw };
 
 	m = match(body, /([A-Za-z0-9_]+): link (is )?(up|down)/i);
 	if (m)
@@ -180,7 +392,7 @@ function hits_from(text, maxn) {
 		if (!is_serious_kmsg(line))
 			continue;
 		let f = format_kmsg(line);
-		let bit = f.title + '：' + f.detail;
+		let bit = f.detail;
 		if (length(bit) > 240)
 			bit = substr(bit, 0, 240) + '…';
 		push(out, bit);
@@ -191,43 +403,7 @@ function hits_from(text, maxn) {
 }
 
 export function mem_cause() {
-	let p = popen('top -bn1 2>/dev/null', 'r');
-	if (!p)
-		return '';
-	let text = replace(p.read('all') || '', /\r/g, '');
-	p.close();
-	let procs = [];
-	for (let line in split(text, '\n')) {
-		let m = match(line, /([0-9.]+)%[ \t]+([0-9.]+)%[ \t]+(.*)/);
-		if (!m)
-			continue;
-		let mem = +m[1];
-		let name = trim(m[3]);
-		name = replace(name, /^.*\//, '');
-		name = split(name, /[ \t]/)[0] || name;
-		if (name == '' || name == 'top')
-			continue;
-		push(procs, { mem, name });
-	}
-	let bits = [];
-	for (let round = 0; round < 5; round++) {
-		let best = -1, bi = -1;
-		for (let i = 0; i < length(procs); i++) {
-			if (procs[i] == null)
-				continue;
-			if (procs[i].mem > best) {
-				best = procs[i].mem;
-				bi = i;
-			}
-		}
-		if (bi < 0 || best < 1)
-			break;
-		push(bits, sprintf('%s 约占内存%d%%', procs[bi].name, int(best + 0.5)));
-		procs[bi] = null;
-	}
-	if (length(bits) == 0)
-		return '未能从进程列表判断谁占内存';
-	return '占用内存较多：' + join_sp(bits);
+	return mem_situation(false, '', 0);
 }
 
 export function disk_cause(path) {
@@ -300,9 +476,6 @@ export function wan_cause(iface) {
 	let ctx = cursor();
 	try { ctx.load('network'); } catch (e) {}
 	let dev = ctx.get('network', iface, 'device') || ctx.get('network', iface, 'ifname') || '';
-	let proto = ctx.get('network', iface, 'proto') || '';
-	if (proto != '')
-		push(bits, '协议 ' + proto);
 	if (dev == '' || dev == '@' + iface) {
 		let p = popen(sprintf("ubus call network.interface.%s status 2>/dev/null", iface), 'r');
 		let js = p ? (p.read('all') || '') : '';
@@ -315,53 +488,43 @@ export function wan_cause(iface) {
 		if ((dev == '' || dev == null) && m)
 			dev = m[1];
 		if (match(js, /"up":\s*false/))
-			push(bits, '逻辑接口 down（未连接/无地址）');
+			push(bits, '这条线路没有连上');
 		else if (match(js, /"up":\s*true/))
-			push(bits, '逻辑接口 up');
+			push(bits, '这条线路显示已连接');
 	}
 	if (dev != '') {
 		let car = trim(readfile('/sys/class/net/' + dev + '/carrier') || '');
 		let op = trim(readfile('/sys/class/net/' + dev + '/operstate') || '');
 		if (car == '0')
-			push(bits, sprintf('物理网卡 %s 无载波（网线或对端光猫断）', dev));
+			push(bits, sprintf('网卡 %s 没有检测到网线，可能是网线或光猫断开', dev));
 		else if (car == '1' && (op == 'up' || op == 'unknown' || op == ''))
-			push(bits, sprintf('物理网卡 %s 链路正常（%s），外网不通多为拨号/认证/对端故障', dev, op != '' ? op : 'up'));
+			push(bits, sprintf('网卡 %s 网线已接通，外网不通多半是拨号、认证或对端故障', dev));
 		else if (car == '1')
-			push(bits, sprintf('物理网卡 %s 载波在但 operstate=%s', dev, op));
+			push(bits, sprintf('网卡 %s 网线已接通，但网口状态异常', dev));
 		else if (op == 'down')
-			push(bits, sprintf('物理网卡 %s 链路 down', dev));
+			push(bits, sprintf('网卡 %s 网口已断开', dev));
 	}
 	let log = cmd_out(logread_cmd('-l 80'), 20000);
-	let keys = [];
-	if (iface != '')
-		push(keys, iface);
-	if (dev != '')
-		push(keys, dev);
-	push(keys, 'pppd');
-	push(keys, 'pppoe');
-	push(keys, 'mwan3');
-	let found = [];
+	let auth = false, hang = false, track = false;
 	for (let line in split(log, '\n')) {
-		let hit = false;
-		for (let k in keys)
-			if (k != '' && index(line, k) >= 0)
-				hit = true;
-		if (!hit)
+		if (iface != '' && index(line, iface) < 0 && index(line, 'pppd') < 0 && index(line, 'pppoe') < 0 && index(line, 'mwan3') < 0)
 			continue;
-		if (match(line, /Timeout|terminated|hangup|auth.*fail|CHAP|PAP|LCP|not connected|link is down|Unable|error|offline|lost tracking/i)) {
-			line = trim(line);
-			if (length(line) > 180)
-				line = substr(line, 0, 180) + '…';
-			push(found, line);
-			if (length(found) >= 3)
-				break;
-		}
+		if (match(line, /auth.*fail|CHAP|PAP|Unable to authenticate/i))
+			auth = true;
+		if (match(line, /Timeout|terminated|hangup|LCP|not connected/i))
+			hang = true;
+		if (match(line, /lost tracking|tracking is down|offline/i))
+			track = true;
 	}
-	if (length(found) > 0)
-		push(bits, '近期日志：' + join_sp(found));
+	if (auth)
+		push(bits, '拨号认证失败');
+	else if (hang)
+		push(bits, '拨号连接中断或超时');
+	if (track)
+		push(bits, '外网探测失败');
 	if (length(bits) == 0)
-		return '未从网卡载波和近期日志里定位到更具体原因，请看系统/内核日志';
-	return join_sp(bits);
+		return '没有定位到更具体的原因。';
+	return join_sp(bits) + '。';
 }
 
 const LOGREAD_CRASH_TS = '/tmp/lede-logread-crash-alert.ts';
@@ -388,10 +551,29 @@ export function kernel_new_faults() {
 	let title = '';
 	let titles = {};
 	let ntitle = 0;
+	let oom = null;
 	for (let line in lines) {
 		line = trim(line);
 		if (line == '' || kmsg_stamp(line) <= last || !is_serious_kmsg(line))
 			continue;
+		let info = oom_info(strip_kstamp(line));
+		if (info) {
+			oom = oom_merge(oom, info);
+			continue;
+		}
+		if (oom) {
+			let ot = '内存耗尽';
+			if (titles[ot] == null) {
+				titles[ot] = true;
+				ntitle++;
+				if (title == '')
+					title = ot;
+			}
+			push(bits, oom_detail(oom));
+			oom = null;
+			if (length(bits) >= 6)
+				break;
+		}
 		let f = format_kmsg(line);
 		if (f.level == '严重')
 			worst = '严重';
@@ -401,10 +583,19 @@ export function kernel_new_faults() {
 			if (title == '')
 				title = f.title;
 		}
-		let bit = f.title + '：' + f.detail;
-		push(bits, bit);
+		push(bits, f.title == '内核' ? '系统出现内核异常。' : f.detail);
 		if (length(bits) >= 6)
 			break;
+	}
+	if (oom && length(bits) < 6) {
+		let ot = '内存耗尽';
+		if (titles[ot] == null) {
+			titles[ot] = true;
+			ntitle++;
+			if (title == '')
+				title = ot;
+		}
+		push(bits, oom_detail(oom));
 	}
 	if (length(bits) == 0)
 		return null;
@@ -472,47 +663,33 @@ export function reboot_report() {
 	if (match(reason, /^user-/) || (mark != '' && reason != '')) {
 		kind = 'user';
 		title = match(reason, /^user-/) ? '用户主动重启' : '有序重启';
-		detail = '判定：关机标记写于重启之前，属于有人点了重启、执行了 reboot，或关机脚本已跑完。记录：' + reason;
+		detail = '有正常关机记录，属于主动重启或关机流程走完。';
 		if (op != '')
-			detail += ' 操作端：' + op;
+			detail += '操作端：' + op + '。';
 		if (mark_time != '')
-			detail += ' 时间 ' + mark_time + '。';
-		if (pstore != '' || length(kfaults) > 0)
-			detail += ' 另：内核里还有历史故障线索，供对照，不作为本次主因。';
-		if (pstore != '')
-			detail += ' pstore：' + pstore;
-		if (length(kfaults) > 0)
-			detail += ' 内核：' + join_sp(kfaults);
+			detail += '关机时间 ' + mark_time + '。';
 	} else if (pstore != '' || match(blob, /Kernel panic|Oops:|BUG: |soft lockup|hard LOCKUP|hung_task|Watchdog detected/i)) {
 		if (match(blob, /Machine Check|mce:|Hardware Error|I\/O error|thermal trip|AER:.*Uncorrected|unrecovered read error/i)) {
 			kind = 'hardware';
 			title = '硬件故障重启';
-			detail = '判定：内核留下了硬件错误线索（内存/CPU 机器检查、磁盘I/O、过热或 PCIe 不可纠正错误），随后发生复位。x86 没有单独的复位原因寄存器，这是根据日志推断。';
+			detail = '重启前出现硬件错误，随后设备复位。';
 		} else {
 			kind = 'software';
 			title = '软件故障重启';
-			detail = '判定：内核崩溃、死锁或看门狗咬死，更像软件/驱动卡死。x86 上这是推断，不是芯片给出的复位码。';
+			detail = '重启前系统卡住或内核出错，随后设备复位。';
 		}
-		if (pstore != '')
-			detail += ' pstore：' + pstore;
-		if (length(kfaults) > 0)
-			detail += ' 内核线索：' + join_sp(kfaults);
 	} else {
 		kind = 'power';
 		title = '疑似断电重启';
-		detail = '判定：没有正常关机标记。x86 没有“复位原因寄存器”时，停电、拔电、按电源键硬复位都会是这一类。';
-		if (length(kfaults) > 0)
-			detail += ' 开机内核另有：' + join_sp(kfaults);
-		else
-			detail += ' 开机内核未见 panic/机器检查，更偏向供电中断。';
+		detail = '没有正常关机记录，更像停电、拔电或直接断电。';
 	}
 
 	let up = split(trim(readfile('/proc/uptime') || '0'), '.')[0];
-	detail += sprintf(' 本次已运行 %s 秒。检查时间 %s。', up, now_fmt());
+	detail += sprintf('本次已运行 %s 秒。', up);
 	return { kind, title, detail, level: (kind == 'user') ? '一般' : '严重' };
 }
 
 export function dhcp_cause(pool) {
-	return sprintf('池 %s 已用 %d/%d。根因是租约占满：加大 start/limit，或清掉不用的租约（状态 → DHCP）。',
-		pool.name, pool.used, pool.limit);
+	return sprintf('地址池 %s：总数 %d，已用 %d。租约已经占满，需要加大地址池，或清掉不用的租约。',
+		pool.name, pool.limit, pool.used);
 }

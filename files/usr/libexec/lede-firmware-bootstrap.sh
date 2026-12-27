@@ -139,7 +139,8 @@ mode=${1:-full}
 
 main() {
 	log "begin bootstrap mode=$mode"
-	ensure_data || exit 1
+	data_rc=0
+	ensure_data || data_rc=1
 	upgrade_hooks
 	[ -x /usr/libexec/lede-firmware-upload-sanity.sh ] && \
 		/usr/libexec/lede-firmware-upload-sanity.sh boot >>"$LOG" 2>&1 || true
@@ -157,7 +158,7 @@ main() {
 	rm -rf /tmp/luci-*cache* 2>/dev/null || true
 	[ -x /sbin/luci-clear-cache ] && /sbin/luci-clear-cache >>"$LOG" 2>&1 || true
 	log "bootstrap done"
-	exit 0
+	exit "$data_rc"
 }
 
 main "$@"

@@ -8,11 +8,6 @@
     return (m && m.content) ? m.content.trim() : 'center.123.gd.cn';
   }
 
-  function readCenterLanHost() {
-    var m = document.querySelector('meta[name="portal-center-lan-host"]');
-    return (m && m.content) ? m.content.trim() : '';
-  }
-
   var PORTAL_HOST = readCenterHost();
   var PORTAL_HTTPS_PORT = '18443';
 
@@ -20,12 +15,15 @@
     return (https ? 'https' : 'http') + '://' + host + ':' + port + '/';
   }
 
-  /** TCP 隧道 HTTP(S) 链接：走中心机 LAN IP（meta 或当前门户 hostname），不单列公网域名链接。 */
+  function isPrivateHost(host) {
+    return host === 'localhost' ||
+      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host);
+  }
+
+  /** 隧道链接用公网域名，换网段也能打开。从内网 IP 打开门户时同样落到公网域名。 */
   function tunnelAccessHost() {
-    var lan = readCenterLanHost();
-    if (lan) return lan;
     var pageHost = window.location.hostname || '';
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(pageHost) || /:/.test(pageHost)) return pageHost;
+    if (pageHost && !isPrivateHost(pageHost)) return pageHost;
     return PORTAL_HOST;
   }
 

@@ -157,7 +157,7 @@
 
         <h3>内网隧道访问</h3>
         <p>隧道是 <strong>TCP 直通</strong>（不是 LuCI 的 18443 反代）。在网关「内网 TCP 隧道」填门店 LAN 设备 IP/端口（勿填 127.0.0.1）。门店地址和中心机地址不是同一张网，数字相同也可以。保存并应用。</p>
-        <p>门户上的访问链接指向<strong>中心机 LAN 地址</strong>（见页头 <code>portal-center-lan-host</code>，如 <code>192.168.6.251:&lt;中心端口&gt;</code>），需与中心同网段或 VPN 可达。备忘含 <code>:443</code> 时用 HTTPS 按钮。</p>
+        <p>门户上的访问链接使用公网域名（如 <code>https://center.123.gd.cn:&lt;中心端口&gt;/</code>），换一个内网也能打开。入口 LEDE 须把 TCP <strong>19100–19999</strong> 转发到 192.168.6.251 的同一端口。备忘含 <code>:443</code> 时用 HTTPS。</p>
 
         <h3>frpc 代理命名</h3>
         <p>固件自动创建 <code>&lt;site_id&gt;-luci</code>、可选 <code>&lt;site_id&gt;-ssh</code>，以及在「内网 TCP 隧道」中登记的 <code>&lt;site_id&gt;-&lt;代理名&gt;</code>。门户据此显示 LuCI / 内网隧道在线状态。</p>
@@ -169,8 +169,8 @@
 
     <p class="foot">区域接入中心 · Authelia 保护 · frp 0.71.0</p>
   </div>
-  <script src="assets/app.js?v=20261012card-tunnel"></script>
-  <script src="assets/admin.js?v=20261012tunnel-one"></script>
+  <script src="assets/app.js?v=20261118public-tunnel"></script>
+  <script src="assets/admin.js?v=20261118public-tunnel"></script>
   <script src="assets/account.js?v=20261007ui1"></script>
   <script>document.addEventListener('DOMContentLoaded', function () {
     if (window.initPortalAdmin) window.initPortalAdmin();

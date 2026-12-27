@@ -366,6 +366,15 @@ function normalize_stored_macs() {
 	}
 }
 
+function devs_of(lans) {
+	let devs = [];
+	for (let lan in lans) {
+		if (lan.dev != '')
+			push(devs, lan.dev);
+	}
+	return devs;
+}
+
 function apply() {
 	reload_uci();
 	try { normalize_stored_macs(); } catch (e) {}
@@ -686,15 +695,6 @@ function parse_log_ip(line) {
 	return m ? m[1] : '';
 }
 
-function devs_of(lans) {
-	let devs = [];
-	for (let lan in lans) {
-		if (lan.dev != '')
-			push(devs, lan.dev);
-	}
-	return devs;
-}
-
 function is_lan_self(mac, ip) {
 	for (let lan in lan_list()) {
 		if (mac != '' && lan.mac != '' && mac == lan.mac)
@@ -714,7 +714,7 @@ function handle_dhcp(st, mac, ip) {
 	add_pending('dhcp', mac, ip, reason);
 	if (as_bool(cfg('dhcp_log', '1'), true) || as_bool(cfg('dhcp_notify', '1'), true))
 		push_alert(st, '严重', '安全', '发现非法 DHCP 服务器',
-			sprintf('%s%s %s', mac, ip != '' ? (' ' + ip) : '', reason), 'dhcp-' + mac,
+			sprintf('设备 %s%s 在本网分配地址。', mac, ip != '' ? ('，地址 ' + ip) : ''), 'dhcp-' + mac,
 			as_bool(cfg('dhcp_notify', '1'), true),
 			as_bool(cfg('dhcp_log', '1'), true));
 	if (as_bool(cfg('dhcp_ban', '1'), true) && persist_dhcp_ban(mac, '自动发现')) {

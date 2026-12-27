@@ -1,0 +1,4 @@
+pack_id=lede-component-luci-tunnel-apps
+version=1.0.0
+description=远程 LuCI 隧道下打开终端和 ddns-go：改走本机 HTTPS 路径，不再依赖 7681/9876
+archive=lede-component-luci-tunnel-apps-v1.0.0.tar.gz

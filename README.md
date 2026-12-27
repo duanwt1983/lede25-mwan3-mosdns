@@ -86,7 +86,8 @@ GitHub **仅托管源码**（Actions 每次是全新 Ubuntu，无法像编译机
 | 多线 | mwan3 + luci-app-mwan3（nft） |
 | DNS | mosdns + luci-app-mosdns + mosdns-mwan |
 | 代理（备用） | luci-app-passwall（Xray / Sing-Box 等） |
-| LAN 测速 | **LibreSpeed**（`librespeed-go`），菜单「内网测速」 |
+| LAN 测速 | **LibreSpeed**（`librespeed-go`），菜单「内网测速」；远程 LuCI 走同源 `/lan-speed/` |
+| 线路测试 | 固件自带 **iperf3** 命令，不默认启动服务端 |
 | 终端统计/限速 | luci-app-bandix-plus + bandix-plus（eBPF，需关闭硬件 offload） |
 | DDNS | ddns-go |
 | 网页终端 | ttyd |
@@ -97,7 +98,7 @@ GitHub **仅托管源码**（Actions 每次是全新 Ubuntu，无法像编译机
 | 磁盘管理 | luci-app-diskman + **smartmontools**（硬件信息页 SMART 健康度） |
 | 文件管理 | luci-app-filemanager |
 
-**不装**：iStore / FastNet、uhttpd、iperf3、Homebox、旧版 luci-app-ddns、SSR Plus、iptables 那一套、外网测速页、QoSmate。
+**不装**：iStore / FastNet、uhttpd、iperf3-ssl、Homebox、旧版 luci-app-ddns、SSR Plus、iptables 那一套、外网测速页、QoSmate。
 
 ## 状态概览（拓扑图）
 

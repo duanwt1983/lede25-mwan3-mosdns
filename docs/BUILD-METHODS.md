@@ -99,11 +99,11 @@ cp scripts/center-portal-251.env.example scripts/center-portal-251.env   # 填�
 
 中心机升级 frps（与固件 frpc 对齐）：`center-portal-upgrade-frps`（脚本在 `center-portal/scripts/`，deploy 时安装到 `/opt/center-portal/`）。Dashboard 默认 `127.0.0.1:7500`，门户 `center-portal-status` 走 **API v2** 展示客户端/代理/流量；可选 `enablePrometheus = true`（见 `center-portal/config/frps.toml.example`）。
 
-外网入口 LEDE 仅需转发 **18443**、**18007** 到 6.251。LuCI 推荐链接（需 Authelia，**不**依赖内网隧道 19100 等公网口）：
+外网入口 LEDE 转发 **18443**、**18007**，以及内网隧道端口 **19100–19999** 到 6.251。LuCI 推荐链接（需 Authelia，走已放行的 18443）：
 
 `https://center.example.com:18443/home/gw/<site_id>/cgi-bin/luci/`
 
-内网 TCP 隧道端口（19100–19999）若要从公网访问，须在入口 LEDE 逐端口转发到 6.251。
+门户里的隧道链接使用公网域名加中心端口（如 `https://center.123.gd.cn:19180/`）。入口把 **19100–19999/tcp** 整段转到 6.251 后，换任何网络都能打开。
 
 ---
 

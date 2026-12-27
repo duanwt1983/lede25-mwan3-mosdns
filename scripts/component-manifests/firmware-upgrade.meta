@@ -1,4 +1,4 @@
 pack_id=lede-component-firmware-upgrade
-version=1.0.33
-description=固件升级标题显示镜像编译时间（年-月-日-时:分:秒）
-archive=lede-component-firmware-upgrade-v1.0.33.tar.gz
+version=1.0.36
+description=固件改回直接上传，刷写期间保持登录会话不超时退出
+archive=lede-component-firmware-upgrade-v1.0.36.tar.gz

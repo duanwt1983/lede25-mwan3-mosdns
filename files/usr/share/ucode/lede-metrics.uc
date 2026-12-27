@@ -355,7 +355,7 @@ export function load_cause() {
 	}
 	let cpu_top = top_cpu_summary(text, 5, 0);
 	if (length(cpu_top) > 0) {
-		let s = '进程CPU(快照)：' + cpu_top[0];
+		let s = '占用 CPU 从高到低：' + cpu_top[0];
 		for (let i = 1; i < length(cpu_top); i++)
 			s += '、' + cpu_top[i];
 		push(bits, s);
@@ -386,7 +386,7 @@ export function load_cause() {
 			}
 			cmd = cmd_base(cmd);
 			if (cmd != '' && cmd != 'ps')
-				push(blocked, cmd + '(D/IO)');
+				push(blocked, cmd);
 		}
 	}
 	if (length(blocked) > 0) {
@@ -400,7 +400,7 @@ export function load_cause() {
 			if (length(uniq) >= 5)
 				break;
 		}
-		push(bits, '不可中断等待：' + join_sp(uniq));
+		push(bits, '正在等待磁盘的程序：' + join_sp(uniq));
 	}
 	p = popen("ps -o pcpu=,stat=,comm= 2>/dev/null | sort -rn | head -6", 'r');
 	if (p) {
@@ -419,11 +419,11 @@ export function load_cause() {
 					break;
 			}
 			if (length(rows) > 0)
-				push(bits, '进程CPU( ps )：' + join_sp(rows));
+				push(bits, '占用 CPU 从高到低：' + join_sp(rows));
 		}
 	}
 	if (length(bits) == 0)
-		return '进程：当前快照无明显高 CPU；15 分钟负载为滑动平均，可能由数分钟前的任务残留';
+		return '当前没有明显占用 CPU 的程序，15 分钟负载可能是几分钟前的高峰留下来的';
 	let out = '';
 	for (let i = 0; i < length(bits); i++) {
 		if (i > 0)
@@ -473,16 +473,16 @@ export function resource_cause() {
 		if (it.role != '')
 			s += '(' + it.role + ')';
 		if (nshow == 0)
-			push(bits, '构成：' + s);
+			push(bits, '占用从高到低：' + s);
 		else
 			bits[0] += '、' + s;
 		nshow++;
 	}
 	if (nshow == 0) {
 		if (usr != '')
-			push(bits, sprintf('构成：用户%s%% 内核%s%% 软中断%s%% 硬中断%s%% IO等待%s%%', usr, sys, sirq, irq, io));
+			push(bits, sprintf('当前 CPU：程序占用 %s%%，系统占用 %s%%，等待磁盘 %s%%', usr, sys, io));
 		else
-			push(bits, '构成：top 未抓到当前高 CPU 进程，可能是刚过去的尖峰或进程在等 IO');
+			push(bits, '当前没有抓到明显占用 CPU 的程序，可能是刚过去的高峰，或程序在等磁盘');
 	}
 	let out = '';
 	for (let i = 0; i < length(bits); i++) {

@@ -105,7 +105,7 @@ return baseclass.extend({
 	o.depends('enabled', '1');
 
 	o = s.option(form.Value, 'extra_text', _('附加说明'),
-		_('仅钉钉推送：正文第一行为「自定义关键词 --- 附加说明」，其后为时间与报警内容。PushPlus 不使用此项，请用下方「地区前缀」。'));
+		_('仅钉钉推送：正文会带上自定义关键词和这段附加说明，其后是地区、时间和报警内容。PushPlus 不使用此项，请用下方「地区前缀」。'));
 	o.optional = true;
 	o.rmempty = true;
 	o.depends('enabled', '1');

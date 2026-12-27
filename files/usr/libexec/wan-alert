@@ -84,10 +84,20 @@ function urlencode(s) {
 	return out;
 }
 
+function region_name() {
+	let p = trim(cfg('pushplus_prefix', ''));
+	if (p != '')
+		return p;
+	return hostname();
+}
+
+function compose_alert(title, detail) {
+	return region_name() + '\n' + now_fmt() + '\n' + (title || '系统报警') + '：' + (detail || '');
+}
+
 function dingtalk_compose_text(content) {
 	let extra = trim(cfg('extra_text', ''));
 	let kw = trim(cfg('keyword', '线路'));
-	let lines = [];
 	let head = '';
 	if (kw != '' && extra != '')
 		head = kw + ' --- ' + extra;
@@ -95,17 +105,9 @@ function dingtalk_compose_text(content) {
 		head = kw;
 	else if (extra != '')
 		head = extra;
-	if (head != '')
-		push(lines, head);
-	push(lines, now_fmt());
-	push(lines, content);
-	let out = '';
-	for (let i = 0; i < length(lines); i++) {
-		if (i > 0)
-			out += '\n';
-		out += lines[i];
-	}
-	return out;
+	if (head == '' || index(content, kw) >= 0)
+		return content;
+	return head + '\n' + content;
 }
 
 function dingtalk_url() {
@@ -202,19 +204,7 @@ function pushplus_title(title) {
 }
 
 function pushplus_content(detail) {
-	let lines = [];
-	let p = pushplus_prefix();
-	if (p != '')
-		push(lines, sprintf('[%s]', p));
-	push(lines, now_fmt());
-	push(lines, detail);
-	let out = '';
-	for (let i = 0; i < length(lines); i++) {
-		if (i > 0)
-			out += '\n';
-		out += lines[i];
-	}
-	return out;
+	return detail;
 }
 
 function http_post_json(bodyfile, url, outfile) {
@@ -617,7 +607,7 @@ function notify(level, cat, title, detail, key, push, skip_log) {
 		alert_unlock();
 		return true;
 	}
-	let ok = deliver_ding(sprintf('[%s] %s：%s', hostname(), title, detail), false, title);
+	let ok = deliver_ding(compose_alert(title, detail), false, title);
 	if (ok)
 		stamp(key);
 	alert_unlock();
@@ -798,8 +788,8 @@ function load_sample_peak_line() {
 		if (+arr[i].load15 > +best.load15)
 			best = arr[i];
 	}
-	let line = sprintf('采样峰值：%s 时 15分钟=%s 1分钟=%s CPU=%d%%；%s',
-		best.ts || '?', best.load15, best.load1, +best.cpu || 0, best.procs || '');
+	let line = sprintf('采样峰值出现在 %s：15 分钟负载 %s，1 分钟负载 %s，CPU %d%%。%s',
+		best.ts || '未知时间', best.load15, best.load1, +best.cpu || 0, best.procs || '');
 	return line;
 }
 
@@ -820,8 +810,8 @@ function check_metrics() {
 		push(dhcp_s, sprintf('%s 已用%d/%d', p.name, p.used, p.limit));
 		if (p.remain <= warn_remain)
 			notify('中等', '系统', '地址池不足',
-				sprintf('%s 已用 %d/%d，剩余 %d（阈值：剩余≤%d）。%s',
-					p.name, p.used, p.limit, p.remain, warn_remain, dhcp_cause(p)),
+				sprintf('地址池 %s：总数 %d，已用 %d，剩余 %d，阈值剩余不超过 %d。',
+					p.name, p.limit, p.used, p.remain, warn_remain),
 				'dhcp-' + p.name, as_bool(cfg('alert_dhcp', '1'), true));
 	}
 
@@ -836,7 +826,7 @@ function check_metrics() {
 	let mem_hold = +cfg('mem_hold_min', 5);
 	if (held_long_enough('mem', mem >= mem_l, mem_hold))
 		notify('中等', '系统', '内存不足',
-			sprintf('当前已用 %d%%，阈值 %d%%，已持续至少 %d 分钟。%s', mem, mem_l, mem_hold, mem_cause()),
+			sprintf('%s已持续至少 %d 分钟，阈值 %d%%。', mem_cause(), mem_hold, mem_l),
 			'mem', as_bool(cfg('alert_mem', '1'), true));
 
 	let load_hold = +cfg('load_hold_min', 5);
@@ -844,11 +834,17 @@ function check_metrics() {
 	if (held_long_enough('load', load_over_threshold(ld, load_per), load_hold)) {
 		let peak = load_sample_peak_line();
 		let hint = (+ld1 < +ld * 0.6)
-			? '1 分钟负载明显低于 15 分钟值，多为数分钟前的尖峰残留在滑动平均里。'
+			? '1 分钟负载已经回落，15 分钟负载还留着几分钟前的高峰。'
 			: '';
-		let detail = sprintf('15 分钟负载 %s（1 分钟 %s），约 %.2f/核，阈值 %.2f/核×%d 核=%.2f，已持续至少 %d 分钟。%s%s%s',
-			ld, ld1, (+ld) / (n > 0 ? n : 1), load_per, n, load_tot, load_hold,
-			hint, peak != '' ? (' ' + peak + '。') : '', load_cause());
+		let cause = load_cause();
+		let detail = sprintf('15 分钟负载 %s，1 分钟负载 %s，CPU %d 核，阈值每核 %.2f，已持续至少 %d 分钟。',
+			ld, ld1, n, load_per, load_hold);
+		if (hint != '')
+			detail += hint;
+		if (cause != '')
+			detail += cause + '。';
+		if (peak != '')
+			detail += peak;
 		notify('中等', '系统', '系统负载过高', detail,
 			'load', as_bool(cfg('alert_load', '1'), true));
 	}
@@ -869,8 +865,8 @@ function check_metrics() {
 		push(disk_s, sprintf('%s %d%%', diskp, d.pct));
 		if (d.pct >= disk_l)
 			notify('严重', '系统', '磁盘空间不足',
-				sprintf('%s 已用 %d%%，阈值 %d%%。已按从旧到新回收归档日志。%s',
-					diskp, d.pct, disk_l, disk_cause(diskp)),
+				sprintf('磁盘 %s：总容量 %d MB，已用 %d MB（%d%%），阈值 %d%%。%s',
+					diskp, int(d.total_kb / 1024), int(d.used_kb / 1024), d.pct, disk_l, disk_cause(diskp)),
 				'disk-' + replace(d.src, /[\/ ]/g, '_'), as_bool(cfg('alert_disk', '1'), true));
 	}
 
@@ -917,12 +913,12 @@ function handle(event, iface) {
 		let ok = true;
 		if (ding_want() || cfg('dingtalk_webhook', '') != '') {
 			tried++;
-			if (!send_dingtalk(sprintf('[%s] 报警测试', host), true))
+			if (!send_dingtalk(compose_alert('报警测试', '这是一条测试消息。'), true))
 				ok = false;
 		}
 		if (pushplus_on() || pushplus_token() != '') {
 			tried++;
-			if (!send_pushplus('报警测试', sprintf('[%s] 报警测试', host), true))
+			if (!send_pushplus('报警测试', compose_alert('报警测试', '这是一条测试消息。'), true))
 				ok = false;
 		}
 		if (tried == 0) {
@@ -938,16 +934,16 @@ function handle(event, iface) {
 		break;
 	case 'down':
 		notify('中等', '网络', '断线告警',
-			sprintf('【%s】判定为外网不可用（尚未自动修复）。%s', iface, wan_cause(iface)),
+			sprintf('线路 %s 外网不可用。%s', iface, wan_cause(iface)),
 			'down-' + iface, as_bool(cfg('alert_down', '1'), true));
 		if (count_up_wans() == 0)
 			notify('严重', '网络', '全部 WAN 掉线',
-				'所有已启用 WAN 均不可用，内网将无法上网。',
+				'所有宽带都不可用，内网无法上网。',
 				'all-down', as_bool(cfg('alert_all_down', '1'), true));
 		break;
 	case 'up':
 		notify('一般', '网络', '线路恢复',
-			sprintf('网口 %s 已恢复正常。', iface),
+			sprintf('线路 %s 已恢复。', iface),
 			'up-' + iface, as_bool(cfg('alert_up', '1'), true));
 		break;
 	case 'fix-done': {
@@ -967,9 +963,7 @@ function handle(event, iface) {
 			break;
 		}
 		if (wan_bounce) {
-			let ding = sprintf('[%s] 自动维护：%s', hostname(), msg);
-			if (trim(r.detail || '') != '')
-				ding += '；' + trim(r.detail);
+			let ding = compose_alert('自动维护', msg);
 			if (deliver_ding(ding, false)) {
 				if (locked)
 					stamp(fk);
@@ -984,7 +978,7 @@ function handle(event, iface) {
 			alert_unlock();
 			break;
 		}
-		if (deliver_ding(sprintf('[%s] %s', hostname(), msg), true))
+		if (deliver_ding(compose_alert(r.title || '自动维护', msg), true))
 			stamp(fk);
 		alert_unlock();
 		break;

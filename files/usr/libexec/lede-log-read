@@ -90,14 +90,14 @@ function explain(ident, msg) {
 		return { title: m[2] == 'up' ? '网线连通' : '网线断开', detail: sprintf('网卡 %s 链路 %s。', m[1], m[2] == 'up' ? '恢复' : '断开') };
 	m = match(msg, /lost tracking on interface ([^ ,]+)/);
 	if (m)
-		return { title: '线路探测失败', detail: sprintf('mwan3 认为 %s 探测目标丢了，可能要切走。', m[1]) };
+		return { title: '线路探测失败', detail: sprintf('线路 %s 外网探测失败。', m[1]) };
 	m = match(msg, /tracking is (up|down).*interface ([^ ,]+)/i);
 	if (m)
 		return { title: m[1] == 'up' ? '线路探测恢复' : '线路探测失败', detail: sprintf('接口 %s。', m[2]) };
 	if (match(msg, /interface .* is offline/i) || match(msg, /has gone offline/i))
-		return { title: '多线判定掉线', detail: msg };
+		return { title: '多线判定掉线', detail: '这条线路被判定为外网不可用。' };
 	if (match(msg, /interface .* is online/i) || match(msg, /has come online/i))
-		return { title: '多线判定恢复', detail: msg };
+		return { title: '多线判定恢复', detail: '这条线路外网已恢复。' };
 	m = match(msg, /Connected to/);
 	if (m && match(id, /ppp/))
 		return { title: '拨号成功', detail: msg };
@@ -143,16 +143,26 @@ function explain(ident, msg) {
 	if (m)
 		return { title: '当前租约', detail: msg };
 
-	if (match(msg, /Out of memory|oom-kill/i))
-		return { title: '内存不够', detail: '有进程被杀掉或分配失败，该查谁占内存。' };
+	if (match(msg, /Out of memory|oom-kill/i)) {
+		let killed = match(msg, /Killed process [0-9]+ \(([^)]+)\).*anon-rss:([0-9]+)kB/);
+		if (!killed)
+			killed = match(msg, /Kill process [0-9]+ \(([^)]+)\).*anon-rss:([0-9]+)kB/);
+		let detail = '物理内存当时已用尽。';
+		if (killed) {
+			let kb = +killed[2];
+			let size = kb >= 1048576 ? sprintf('%.2f GB', kb / 1048576.0) : sprintf('%d MB', int((kb + 512) / 1024));
+			detail = sprintf('物理内存当时已用尽。占用最多的是 %s，约 %s。', killed[1], size);
+		}
+		return { title: '内存耗尽', detail };
+	}
 	if (match(msg, /nf_conntrack: table full/i))
 		return { title: '连接跟踪表满', detail: '同时连接太多，可能影响转发。' };
 	if (match(msg, /I\/O error|EXT4-fs error|Buffer I\/O error/i))
-		return { title: '磁盘读写出错', detail: msg };
+		return { title: '磁盘读写出错', detail: '磁盘读写失败，文件系统可能已变成只读。' };
 	if (match(msg, /USB disconnect|usb .* disconnect/i))
-		return { title: 'USB 设备拔出', detail: msg };
+		return { title: 'USB 设备拔出', detail: '有 USB 设备被拔出。' };
 	if (match(msg, /new (high-speed|SuperSpeed|full-speed) USB/i) || match(msg, /USB device found/i))
-		return { title: 'USB 设备接入', detail: msg };
+		return { title: 'USB 设备接入', detail: '有 USB 设备接入。' };
 
 	if (match(id, /mosdns/) && match(msg, /started|listening/i))
 		return { title: 'MosDNS 已启动', detail: msg };

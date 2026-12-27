@@ -1,0 +1,16 @@
+# ddns-go has no URL prefix. Serve it on the LuCI HTTPS port so tunnel access
+# does not need a separate 9876 mapping. Login page assets are relative.
+location = /ddns-go {
+	return 301 /ddns-go/;
+}
+location /ddns-go/ {
+	proxy_pass http://127.0.0.1:9876/;
+	proxy_http_version 1.1;
+	proxy_set_header Host $host;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	proxy_set_header X-Forwarded-Proto $scheme;
+	proxy_redirect / /ddns-go/;
+	proxy_read_timeout 3600s;
+	proxy_send_timeout 3600s;
+}

@@ -839,11 +839,11 @@ function scan_logread(ctx, st, out) {
 		if (match(line, /Bad password|Login attempt|auth(entication)? fail/i) && match(line, /dropbear|sshd|lede-login/i))
 			push(fails, now);
 		if (match(line, /CHAP authentication failed|PAP authentication failed|Unable to authenticate/i))
-			ev(out, '中等', '网络', '拨号认证失败', line, 'ppp-auth', 'alert_ppp_fail');
+			ev(out, '中等', '网络', '拨号认证失败', '对端没有接受拨号账号或密码。', 'ppp-auth', 'alert_ppp_fail');
 		if (match(line, /no address available|no addresses available/i))
-			ev(out, '中等', '系统', '地址池空了', line, 'dhcp-empty', 'alert_dhcp');
+			ev(out, '中等', '系统', '地址池空了', '地址池已经没有可分配的地址。', 'dhcp-empty', 'alert_dhcp');
 		if (match(line, /lost tracking on interface|tracking is down/i))
-			ev(out, '中等', '网络', '线路探测失败', line, 'track-log', 'alert_track');
+			ev(out, '中等', '网络', '线路探测失败', '外网探测失败。', 'track-log', 'alert_track');
 	}
 	st.logid = newest;
 	st.login_fails = fails;
@@ -901,9 +901,8 @@ function emit_wan_updown(ctx, st, out) {
 				st.wan_dn_sent[w.name] = true;
 				let cause = '';
 				try { cause = wan_cause(w.name); } catch (e) { cause = ''; }
-				let trnote = (w.track && w.track != '') ? sprintf('mwan3探测=%s。', w.track) : '';
 				ev(out, '中等', '网络', '断线告警',
-					sprintf('【%s】判定为外网不可用（尚未自动修复）。%s%s', w.name, trnote, cause),
+					sprintf('线路 %s 外网不可用。%s', w.name, cause),
 					'down-' + w.name, 'alert_down');
 			}
 		} else {
@@ -915,7 +914,7 @@ function emit_wan_updown(ctx, st, out) {
 				let since = now - (+st.wan_up_t[w.name] || now);
 				if (up_hold == 0 || since >= up_hold) {
 					ev(out, '一般', '网络', '线路恢复',
-						sprintf('网口 %s 已恢复正常。', w.name),
+						sprintf('线路 %s 已恢复。', w.name),
 						'up-' + w.name, 'alert_up');
 					delete st.wan_up_t[w.name];
 					st.wanup[w.name] = 1;
@@ -931,11 +930,11 @@ function emit_wan_updown(ctx, st, out) {
 		let prevt = st.track[w.name] || '';
 		if (w.up && tr == 'offline' && prevt != 'offline')
 			ev(out, '中等', '网络', '线路探测失败',
-				sprintf('【%s】逻辑接口 up，但 mwan3 外网探测 offline（物理链路可能仍正常）。', w.name),
+				sprintf('线路 %s 已连接，但外网探测失败。', w.name),
 				'track-' + w.name, 'alert_track');
 		else if (prevt == 'offline' && tr == 'online')
 			ev(out, '一般', '网络', '线路探测恢复',
-				sprintf('%s 探测已恢复 online。', w.name),
+				sprintf('线路 %s 外网探测已恢复。', w.name),
 				'track-up-' + w.name, 'alert_track');
 		st.track[w.name] = tr;
 	}
@@ -952,7 +951,7 @@ function emit_wan_updown(ctx, st, out) {
 	if (n_wan >= 2 && n_up == 0 && n_down_ok == n_wan) {
 		if (!st.all_down_sent)
 			ev(out, '严重', '网络', '全部 WAN 掉线',
-				'所有已启用 WAN 均不可用，内网将无法上网。',
+				'所有宽带都不可用，内网无法上网。',
 				'all-down', 'alert_all_down');
 		st.all_down_sent = true;
 	} else
@@ -1101,7 +1100,7 @@ export function collect_interval(ctx) {
 		if (!st.conn_hit) {
 			st.conn_hit = 1;
 			ev(out, '中等', '系统', '连接跟踪占用高',
-				sprintf('当前 %d / %d（%d%%），阈值 %d%%。', conn, conn_max, int(conn * 100 / conn_max), cpct),
+				sprintf('当前连接数 %d，上限 %d（%d%%），阈值 %d%%。', conn, conn_max, int(conn * 100 / conn_max), cpct),
 				'conntrack', 'alert_conntrack');
 		}
 	} else
@@ -1132,7 +1131,7 @@ export function collect_interval(ctx) {
 	let isp = trim(readfile('/var/run/isp-ip-update.status') || '');
 	if (isp != '' && match(isp, /^FAIL/)) {
 		if (st.isp != isp)
-			ev(out, '中等', '网络', 'ISP 地址库更新失败', isp, 'isp-fail', 'alert_isp');
+			ev(out, '中等', '网络', 'ISP 地址库更新失败', '地址库更新失败。', 'isp-fail', 'alert_isp');
 		st.isp = isp;
 	} else if (isp != '')
 		st.isp = isp;
@@ -1148,7 +1147,7 @@ export function collect_interval(ctx) {
 	}
 	if (!overlay_ok) {
 		if (!st.overlay_hit)
-			ev(out, '严重', '系统', 'Overlay 无法写入', '探测文件读写失败，overlay 可能只读。', 'overlay-ro', 'alert_overlay');
+			ev(out, '严重', '系统', '系统分区无法写入', '探测文件读写失败，系统分区可能已变成只读。', 'overlay-ro', 'alert_overlay');
 		st.overlay_hit = true;
 	} else
 		st.overlay_hit = false;
@@ -1171,7 +1170,7 @@ export function collect_interval(ctx) {
 			if (q)
 				q.close();
 			if (match(body, /FAILED|FAILING|SMART overall-health.*FAILED/i))
-				ev(out, '严重', '系统', '磁盘健康异常', d + ' ' + trim(body), 'smart-' + replace(d, /\//g, '_'), 'alert_smart');
+				ev(out, '严重', '系统', '磁盘健康异常', d + ' 健康检查未通过。', 'smart-' + replace(d, /\//g, '_'), 'alert_smart');
 		}
 	}
 

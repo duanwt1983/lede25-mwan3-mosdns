@@ -774,6 +774,12 @@ for _rel in \
   etc/uci-defaults/46-lede-firmware-cleanup \
   etc/uci-defaults/47-lede-firmware-upload-boot \
   etc/nginx/conf.d/luci.locations \
+  etc/nginx/conf.d/20-lede-ttyd.locations \
+  etc/nginx/conf.d/21-lede-ddns-go.locations \
+  etc/uci-defaults/51-lede-luci-tunnel-apps \
+  www/luci-static/resources/view/ttyd/term.js \
+  www/luci-static/resources/view/ddns-go/ddns-go.js \
+  www/luci-static/resources/view/ddns-go/config.js \
   etc/uwsgi/vassals/luci-cgi_io.ini \
   lib/upgrade/lede-flash-dd.sh \
   lib/upgrade/do_stage2 \
@@ -1075,12 +1081,22 @@ assert_grep 'ledeFwFlashPollStart' "$_LEDE_FILES/www/luci-static/resources/view/
 assert_grep 'ledeFwHandleFlashDisconnect' "$_LEDE_FILES/www/luci-static/resources/view/system/flash.js"
 assert_grep 'ledeFwSysupgradeLaunched' "$_LEDE_FILES/www/luci-static/resources/view/system/flash.js"
 assert_grep 'uwsgi_request_buffering off' "$_LEDE_FILES/etc/nginx/conf.d/luci.locations"
+assert_grep "proxy_pass http://127.0.0.1:7681/" "$_LEDE_FILES/etc/nginx/conf.d/20-lede-ttyd.locations"
+assert_grep "proxy_pass http://127.0.0.1:9876/" "$_LEDE_FILES/etc/nginx/conf.d/21-lede-ddns-go.locations"
+assert_grep "proxy_pass http://127.0.0.1:8989/" "$_LEDE_FILES/etc/nginx/conf.d/lan-speed.locations"
+assert_grep "/lan-speed/" "$_LEDE_FILES/www/luci-static/resources/view/network/netspeed.js"
+assert_grep "url_override='/ttyd/'" "$_LEDE_FILES/etc/uci-defaults/51-lede-luci-tunnel-apps"
+assert_grep "/ddns-go/" "$_LEDE_FILES/www/luci-static/resources/view/ddns-go/ddns-go.js"
+assert_grep "/ttyd/" "$_LEDE_FILES/www/luci-static/resources/view/ttyd/term.js"
 assert_absent 'lede_cgi_io_patch_dat' "$_LEDE_FILES/usr/libexec/lede-firmware-upload-env.sh"
 assert_grep 'mount --bind' "$_LEDE_FILES/usr/libexec/lede-firmware-prepare.sh"
 assert_grep 'lede-fw-last-flash-success' "$_LEDE_FILES/etc/uci-defaults/46-lede-firmware-cleanup"
 assert_grep 'reload-on-as = 0' "$_LEDE_FILES/etc/uwsgi/vassals/luci-cgi_io.ini"
 assert_grep 'lede-firmware-upload-env.sh' "$_LEDE_FILES/etc/init.d/lede-cgi-tmp"
 assert_grep 'lede_upload_tmpfs_bump' "$_LEDE_FILES/usr/libexec/lede-firmware-upload-env.sh"
+assert_grep 'need_nginx_reload' "$_LEDE_FILES/usr/libexec/lede-firmware-upload-env.sh"
+assert_grep '_nginx_running_upload_open' "$_LEDE_FILES/usr/libexec/lede-firmware-upload-env.sh"
+assert_grep 'lede_fix_luci_locations' "$_LEDE_FILES/usr/libexec/lede-firmware-upload-env.sh"
 assert_grep 'lede-firmware-bootstrap.sh' "$_LEDE_FILES/usr/libexec/lede-firmware-upload-env.sh"
 assert_grep 'ensure_data' "$_LEDE_FILES/usr/libexec/lede-firmware-bootstrap.sh"
 assert_grep 'upload-teardown' "$_LEDE_FILES/usr/libexec/lede-firmware-delete.sh"
@@ -1089,6 +1105,10 @@ assert_overlay 'dat/.keep'
 assert_grep 'lede-firmware-restore-upgrade.sh' "$_LEDE_FILES/etc/uci-defaults/47-lede-firmware-upload-boot"
 assert_grep 'lede-cgi-tmp disable' "$_LEDE_FILES/etc/uci-defaults/47-lede-firmware-upload-boot"
 assert_grep 'lede-firmware-upload-check.sh' "$_LEDE_FILES/www/luci-static/resources/view/system/flash.js"
+assert_grep 'ledeFwKeepStart' "$_LEDE_FILES/www/luci-static/resources/view/system/flash.js"
+assert_grep 'ledeFwCloseModal' "$_LEDE_FILES/www/luci-static/resources/view/system/flash.js"
+assert_absent 'ledeFwGzipFirmware' "$_LEDE_FILES/www/luci-static/resources/view/system/flash.js"
+assert_absent '正在压缩固件' "$_LEDE_FILES/www/luci-static/resources/view/system/flash.js"
 assert_grep 'fmtHudCpu' "$_LEDE_FILES/www/luci-static/resources/view/status/index.js"
 assert_grep 'topo-kpi-alert' "$_LEDE_FILES/www/luci-static/resources/view/status/index.js"
 assert_grep 'wanalert_hud_flags' "$_LEDE_FILES/usr/share/ucode/lede-metrics.uc"

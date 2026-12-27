@@ -1,0 +1,19 @@
+#!/bin/sh
+# Terminal and ddns-go must be reachable on the LuCI HTTPS port.
+# Remote tunnel only forwards that port, not 7681/9876.
+
+if uci -q get ttyd.@ttyd[0] >/dev/null 2>&1; then
+	uci set ttyd.@ttyd[0].url_override='/ttyd/'
+	# nginx proxies to 127.0.0.1:7681; a LAN-only bind makes /ttyd/ return 502.
+	uci -q delete ttyd.@ttyd[0].interface
+	uci commit ttyd
+	/etc/init.d/ttyd enable 2>/dev/null || true
+	/etc/init.d/ttyd restart 2>/dev/null || /etc/init.d/ttyd start 2>/dev/null || true
+fi
+
+if [ -x /etc/init.d/nginx ]; then
+	nginx -t -c /etc/nginx/uci.conf >/dev/null 2>&1 && \
+		(/etc/init.d/nginx reload >/dev/null 2>&1 || /etc/init.d/nginx restart >/dev/null 2>&1 || true)
+fi
+
+exit 0

@@ -82,7 +82,7 @@ function report(key, ok, iface, log_detail) {
 		level: ok ? '一般' : '中等',
 		cat: '系统',
 		title: '自动维护',
-		msg: sprintf('%s 已重拨该口【%s】', iface, outcome),
+		msg: sprintf('线路 %s 已重拨，结果%s。', iface, outcome),
 		detail: log_detail || ''
 	}));
 	mark('reported-' + key);

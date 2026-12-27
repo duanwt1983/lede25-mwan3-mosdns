@@ -1,4 +1,8 @@
 # luci-app-ttyd: Web terminal (iframe /ttyd/ + WebSocket). Must be *.locations (included inside server block).
+# Same-origin path so remote LuCI (tunnel / center portal) does not need port 7681.
+location = /ttyd {
+	return 301 /ttyd/;
+}
 location /ttyd/ {
 	proxy_pass http://127.0.0.1:7681/;
 	proxy_http_version 1.1;

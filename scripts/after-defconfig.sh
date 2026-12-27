@@ -83,6 +83,7 @@ select_wanted() {
   enable_pkg luci-i18n-mwan3-zh-cn
   enable_pkg mwan3
   enable_pkg ip-full
+  enable_pkg iperf3
   enable_pkg libnetfilter-conntrack
   enable_pkg parted
   enable_pkg sgdisk
@@ -139,7 +140,7 @@ strip_unwanted() {
     libustream-mbedtls \
     luci-app-daed daed luci-i18n-daed-zh-cn \
     netdata luci-app-netdata luci-i18n-netdata-zh-cn \
-    iperf3 iperf3-ssl homebox \
+    iperf3-ssl homebox \
     luci-app-netspeedtest luci-i18n-netspeedtest-zh-cn ookla-speedtest \
     luci-app-fastnet fastnet luci-i18n-fastnet-zh-cn \
     luci-app-ksmbd ksmbd-server autosamba \

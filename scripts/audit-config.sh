@@ -25,6 +25,7 @@ must_y=(
   CONFIG_PACKAGE_kmod-ixgbe
   CONFIG_PACKAGE_smartmontools
   CONFIG_PACKAGE_ip-full
+  CONFIG_PACKAGE_iperf3
   CONFIG_PACKAGE_luci-app-filemanager
   CONFIG_PACKAGE_luci-app-ddns-go
   CONFIG_PACKAGE_ddns-go
@@ -75,7 +76,6 @@ must_n=(
   CONFIG_PACKAGE_homebox
   CONFIG_PACKAGE_luci-app-netspeedtest
   CONFIG_PACKAGE_ookla-speedtest
-  CONFIG_PACKAGE_iperf3
   CONFIG_PACKAGE_iperf3-ssl
   CONFIG_PACKAGE_mdadm
   CONFIG_PACKAGE_tc-tiny

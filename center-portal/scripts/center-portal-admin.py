@@ -273,9 +273,28 @@ def upsert_gateway_register(payload: dict[str, Any]) -> dict[str, Any]:
 
     merged_sites = others + [site]
     reg_out = validate_registry({"version": int(reg.get("version") or 1), "sites": merged_sites})
+    # 网关每分钟登记一次。站点端口和地址没变时不要重写配置、不要 reload nginx。
+    if _same_registry(reg, reg_out):
+        return reg_out
     write_registry(reg_out)
     run_sync()
     return reg_out
+
+
+def _canon_site(site: dict[str, Any]) -> str:
+    return json.dumps(site, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _same_registry(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    try:
+        current = validate_registry(before)
+    except ValueError:
+        return False
+    if int(current.get("version") or 1) != int(after.get("version") or 1):
+        return False
+    left = {str(s.get("id")): _canon_site(s) for s in (current.get("sites") or [])}
+    right = {str(s.get("id")): _canon_site(s) for s in (after.get("sites") or [])}
+    return left == right
 
 
 def write_registry(data: dict[str, Any]) -> None:

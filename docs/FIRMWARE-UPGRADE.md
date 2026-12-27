@@ -55,13 +55,14 @@
 
 | 问题 | 处理 |
 |------|------|
-| nginx 128M / 413 | 全局与 cgi-upload `client_max_body_size 0` |
+| nginx 128M / 413 | 全局与 cgi-upload `client_max_body_size 0`；**v1.0.34+** 安装组件包后会重载 nginx，并核对运行中的配置 |
 | **≥~1.7GB HTTP 500** | 上传路径 **nginx → uWSGI → cgi-io** 会先把整包 POST 放在 **`/tmp`（tmpfs）**；默认只有约 **内存一半**。固件升级偶尔用一次 → **`upload-env`** **临时 remount 扩大 `/tmp`（用 RAM）**，`upload-teardown` 恢复；**不在 /data 上为上传专门 bind** |
 | 最终镜像文件 | 仍写到 **`/data/firmware.bin`**（大分区）；与 `/tmp` 临时缓冲无关 |
 | **保留配置 sysupgrade 后** | 若 overlay 里残留旧版 **cgi-io=/dat** → **`upload-sanity.sh boot`** 恢复 **cgi-io=/tmp** |
 | **新固件未点上传** | **v1.0.9+** 按需 `upload-env`（LuCI 上传前自动调用）；未跑则 `/tmp` 仍为默认大小 |
 | uwsgi 上传到一半断连 | **`reload-on-as` / `reload-on-rss` 设为 0**，`harakiri=7200`，`limit-as=8192` |
 | 上传 HTTP 失败但已落盘 | LuCI 按 `/data/firmware.bin` 大小自动恢复继续校验 |
+| 远程隧道上传超时掉登录 | **v1.0.36+**：固件仍直接上传，不在浏览器里压缩。打开刷写窗口后每 20 秒续一次 LuCI/门户会话，直到取消、失败或开始重启，避免上传未完成就被强制退出 |
 
 自检：`/usr/libexec/lede-firmware-upload-check.sh`（`fail=0` 再传 2GB）。**内存建议 ≥4G** 以便把 `/tmp` 扩到 ~2.6G+ 传 2G 级镜像。若见 **cgi-io patched to /dat (legacy)**，执行 **`upload-sanity.sh boot`**。
 
