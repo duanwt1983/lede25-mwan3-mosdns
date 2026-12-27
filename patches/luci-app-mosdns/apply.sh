@@ -38,7 +38,10 @@ if [ -d "$VIEW" ] && [ -f "$SRC/custom.js" ]; then
 	cp "$SRC/custom.js" "$VIEW/custom.js"
 	echo "installed custom.js"
 fi
-UPDATE_JS="$SRC/../../files/www/luci-static/resources/view/mosdns/update.js"
+# CI moves files/ into the OpenWrt tree before diy-part2.sh runs; other
+# layouts keep it next to patches/.
+UPDATE_JS="$ROOT/files/www/luci-static/resources/view/mosdns/update.js"
+[ -f "$UPDATE_JS" ] || UPDATE_JS="$SRC/../../files/www/luci-static/resources/view/mosdns/update.js"
 if [ -d "$VIEW" ] && [ -f "$UPDATE_JS" ]; then
 	cp "$UPDATE_JS" "$VIEW/update.js"
 	echo "installed update.js"
