@@ -78,10 +78,19 @@ def patch(src: str) -> str:
         raise SystemExit("getSortedDevices anchor missing")
     src = src.replace(insert_before, helpers + insert_before, 1)
 
-    # --- getSortedDevices uses filtered list ---
+    # --- getSortedDevices uses filtered list and keeps online devices first ---
     src = src.replace(
         "\t\tvar list = this.devices.slice();\n\t\tvar key = this.deviceSortKey;",
         "\t\tvar list = this.getFilteredDevices();\n\t\tvar key = this.deviceSortKey;",
+        1,
+    )
+    src = src.replace(
+        "\t\tlist.sort(function (a, b) {\n\t\t\tvar av, bv;",
+        "\t\tlist.sort(function (a, b) {\n"
+        "\t\t\tvar ao = (a && (a.online === true || a.online === 1 || a.online === '1')) ? 1 : 0;\n"
+        "\t\t\tvar bo = (b && (b.online === true || b.online === 1 || b.online === '1')) ? 1 : 0;\n"
+        "\t\t\tif (ao !== bo) return bo - ao;\n"
+        "\t\t\tvar av, bv;",
         1,
     )
 

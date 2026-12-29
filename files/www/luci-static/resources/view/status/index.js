@@ -28,7 +28,7 @@ const callRateHist = rpc.declare({
 const callBandixDevices = rpc.declare({
 	object: 'luci.bandix_plus',
 	method: 'getDevices',
-	params: [ 'iface', 'period' ],
+	params: [ 'iface', 'period', 'offset', 'limit' ],
 	expect: {}
 });
 
@@ -237,6 +237,46 @@ function bandixUnwrap(r, fallback) {
 	if (r.ok === false)
 			return fallback;
 	return r.data == null ? fallback : r.data;
+}
+
+const BANDIX_PAGE_SIZE = 150;
+const BANDIX_MAX_DEVICES = 50000;
+
+function fetchAllBandixDevices(iface, period) {
+	let offset = 0;
+	let all = [];
+	let prevSig = null;
+	const nextPage = function() {
+		return callBandixDevices(
+			iface || '',
+			period || '',
+			String(offset),
+			String(BANDIX_PAGE_SIZE)
+		).then(function(r) {
+			if (r == null)
+				return null;
+			if (typeof r === 'string') {
+				try { r = JSON.parse(r); } catch (e) { return null; }
+			}
+			if (!r || r.ok === false || !Array.isArray(r.data))
+				return offset > 0 ? all : null;
+			const page = r.data;
+			if (offset === 0 && page.length > BANDIX_PAGE_SIZE)
+				return page;
+			const sig = page.length
+				? (bandixDeviceIface(page[0]) + '|' + (page[0].mac || '') + '|' + page.length)
+				: '';
+			if (offset > 0 && page.length > 0 && sig === prevSig)
+				return all;
+			prevSig = sig;
+			all = all.concat(page);
+			if (page.length < BANDIX_PAGE_SIZE || all.length >= BANDIX_MAX_DEVICES)
+				return all;
+			offset += page.length;
+			return nextPage();
+		});
+	};
+	return nextPage();
 }
 
 function bandixDeviceIface(d) {
@@ -675,16 +715,110 @@ return view.extend({
 		return set;
 	},
 
+	lanGatewaySet() {
+		const gw = {};
+		this.lansOf(this.snap).forEach(function(l) {
+			if (l && l.ipv4)
+				gw[String(l.ipv4).trim()] = true;
+		});
+		const mainIp = this.snap && this.snap.lan && this.snap.lan.ipv4;
+		if (mainIp)
+			gw[String(mainIp).trim()] = true;
+		return gw;
+	},
+
 	isLanTerminal(d) {
+		if (!d || typeof d !== 'object')
+			return false;
 		const iface = bandixDeviceIface(d);
-		if (!iface)
-			return true;
-		return !!this.lanIfaceSet()[iface];
+		if (iface && !this.lanIfaceSet()[iface])
+			return false;
+		const ip = bandixFirstIpv4(d) || (d.ip ? String(d.ip).trim() : '');
+		if (ip && this.lanGatewaySet()[ip])
+			return false;
+		return true;
 	},
 
 	withoutWanDevices(list) {
 		const self = this;
 		return (list || []).filter(function(d) { return self.isLanTerminal(d); });
+	},
+
+	onlineDevicesFromSnap() {
+		const raw = (this.snap && Array.isArray(this.snap.clients)) ? this.snap.clients : [];
+		const out = [];
+		const seen = {};
+		const self = this;
+		raw.forEach(function(c) {
+			if (!c || typeof c !== 'object' || c.online === false)
+				return;
+			const iface = bandixDeviceIface(c) || String(c.iface || '').trim();
+			const mac = String(c.mac || '').trim().toLowerCase();
+			const ip = bandixFirstIpv4(c) || String(c.ip || '').trim();
+			if (!mac && !ip)
+				return;
+			if (mac && seen[mac])
+				return;
+			const d = {
+				logical_iface: iface,
+				iface: iface,
+				mac: mac,
+				hostname: (c.hostname || c.name || '').trim() || '-',
+				ipv4: (Array.isArray(c.ipv4) && c.ipv4.length) ? c.ipv4 : (ip ? [ ip ] : []),
+				ipv6: Array.isArray(c.ipv6) ? c.ipv6 : [],
+				online: true,
+				metrics: (c.metrics && typeof c.metrics === 'object') ? c.metrics : {
+					down_v4_bps: +c.down_bps || +c.rx || 0,
+					up_v4_bps: +c.up_bps || +c.tx || 0,
+					down_v6_bps: 0,
+					up_v6_bps: 0
+				},
+				cumulative: (c.cumulative && typeof c.cumulative === 'object') ? c.cumulative : {
+					down_v4_bytes: +c.rx_bytes || 0,
+					up_v4_bytes: +c.tx_bytes || 0,
+					down_v6_bytes: 0,
+					up_v6_bytes: 0
+				}
+			};
+			if (!self.isLanTerminal(d))
+				return;
+			if (mac)
+				seen[mac] = true;
+			out.push(d);
+		});
+		return out;
+	},
+
+	isLiveOnlineQuery(q) {
+		q = q || ((TopoBandixDevList.getQuery && this._bandixDevListMounted)
+			? TopoBandixDevList.getQuery() : { iface: '', period: '', status: 'online' });
+		return (!q.status || q.status === 'online') && !q.period;
+	},
+
+	syncBandixDevListIfLive() {
+		if (!this._bandixDevListMounted || !this.isLiveOnlineQuery())
+			return;
+		const onlineDevs = this.onlineDevicesFromSnap();
+		const totalAll = Math.max(
+			onlineDevs.length,
+			+((this.snap && this.snap.clients_sum && this.snap.clients_sum.leases) || 0)
+		);
+		TopoBandixDevList.setSharedData(onlineDevs, this._bandixSchedules || [], {
+			totalAll: totalAll,
+			onlineAll: onlineDevs.length
+		});
+	},
+
+	onlineClientCount() {
+		if (this._bandixDevices && this._bandixDevices.length) {
+			return this.clientsFromDevices(this._bandixDevices).filter(function(c) {
+				return c.online;
+			}).length;
+		}
+		if (this.snap && Array.isArray(this.snap.clients))
+			return this.onlineDevicesFromSnap().length;
+		const sumOn = this.snap && this.snap.clients_sum && +this.snap.clients_sum.online;
+		return (sumOn > 0) ? sumOn : 0;
 	},
 
 	clientsFromDevices(devices) {
@@ -825,6 +959,7 @@ return view.extend({
 			this.applyOverview(this._overview);
 		else
 			this.paint();
+		this.syncBandixDevListIfLive();
 	},
 
 	applyPulse(p) {
@@ -839,6 +974,8 @@ return view.extend({
 			this.snap.lan = Object.assign({}, this.snap.lan || {}, p.lan);
 		if (Array.isArray(p.lans) && p.lans.length)
 			this.snap.lans = p.lans;
+		if (Array.isArray(p.clients))
+			this.snap.clients = p.clients;
 		if (p.clients_sum)
 			this.snap.clients_sum = Object.assign({}, this.snap.clients_sum || {}, p.clients_sum);
 		if (p.wan_rates && Array.isArray(this.snap.wans)) {
@@ -864,6 +1001,7 @@ return view.extend({
 			this.applyOverview(this._overview);
 		else
 			this.paint();
+		this.syncBandixDevListIfLive();
 	},
 
 	sameBandixIface(row, ifname) {
@@ -1154,8 +1292,9 @@ return view.extend({
 		});
 		const sys = snap.sys || {};
 		const lan = snap.lan || {};
-		const clients = this.clientsOf();
-		const online = clients.filter(function(c) { return c.online; }).length;
+		const online = this.onlineClientCount();
+		const cs = snap.clients_sum || {};
+		const dhcpRemain = (cs.dhcp_remain != null && cs.dhcp_remain !== '') ? String(cs.dhcp_remain) : '—';
 		const defs = [
 			{ id: 'load', k: '15分钟负载', v: fmtHudPlain(sys.load_15, 6) },
 			{ id: 'cpu', k: 'CPU', v: fmtHudCpu(sys.cpu_pct) },
@@ -1167,6 +1306,7 @@ return view.extend({
 			{ id: 'lanrx', k: 'LAN↓', v: fmtHudBitrate(lan.down_bps) },
 			{ id: 'lantx', k: 'LAN↑', v: fmtHudBitrate(lan.up_bps) },
 			{ id: 'online', k: '在线终端', v: String(online) },
+			{ id: 'dhcp_remain', k: 'DHCP可用', v: dhcpRemain },
 			{ id: 'uptime', k: '运行时长', v: fmtBootUptime(sys.uptime) }
 		];
 		if (!this._hudCells || !el.firstChild) {
@@ -1556,15 +1696,27 @@ return view.extend({
 		this._bandixBusy = true;
 		const self = this;
 		const q = (TopoBandixDevList.getQuery && this._bandixDevListMounted)
-			? TopoBandixDevList.getQuery() : { iface: '', period: '' };
+			? TopoBandixDevList.getQuery() : { iface: '', period: '', status: 'online' };
+		const liveOnly = this.isLiveOnlineQuery(q);
+		const devPromise = liveOnly
+			? Promise.resolve(null)
+			: fetchAllBandixDevices('', q.period).catch(function() { return null; });
 		return Promise.all([
-			callBandixDevices(q.iface, q.period).catch(function() { return null; }),
+			devPromise,
 			callBandixSchedules().catch(function() { return null; })
 		]).then(function(res) {
-			self._bandixDevices = self.withoutWanDevices(bandixUnwrap(res[0], self._bandixDevices || []));
 			self._bandixSchedules = bandixUnwrap(res[1], self._bandixSchedules || []);
-			if (self._bandixDevListMounted)
-				TopoBandixDevList.setSharedData(self._bandixDevices, self._bandixSchedules);
+			if (liveOnly) {
+				self._bandixDevices = null;
+				self.syncBandixDevListIfLive();
+			} else if (Array.isArray(res[0])) {
+				self._bandixDevices = self.withoutWanDevices(res[0]);
+				if (self._bandixDevListMounted) {
+					TopoBandixDevList.setSharedData(self._bandixDevices, self._bandixSchedules, {
+						totalAll: self._bandixDevices.length
+					});
+				}
+			}
 			self.fillHud();
 		}).finally(function() {
 			self._bandixBusy = false;
@@ -1582,7 +1734,7 @@ return view.extend({
 			onRefreshRequest: function() { return self.refreshBandixClients(); }
 		}).then(function() {
 			self._bandixDevListMounted = true;
-			TopoBandixDevList.setSharedData(self._bandixDevices || [], self._bandixSchedules || []);
+			self.syncBandixDevListIfLive();
 			self.refreshBandixClients();
 		}).catch(function(err) {
 			const msg = err && err.message ? err.message : String(err);

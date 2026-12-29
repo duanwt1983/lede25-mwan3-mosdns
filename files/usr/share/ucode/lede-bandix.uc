@@ -236,17 +236,26 @@ export function bandix_clients_list(bj, lan_ip) {
 			continue;
 		online++;
 		let m = dev.metrics || {};
+		let cum = dev.cumulative || {};
 		let cr = bplus_client_rates(m);
 		let label = bplus_label(dev);
+		let ifn = trim(`${dev.logical_iface || dev.iface || dev.ifname || ''}`);
+		let rx_b = +(cum.down_v4_bytes || 0) + +(cum.down_v6_bytes || 0);
+		let tx_b = +(cum.up_v4_bytes || 0) + +(cum.up_v6_bytes || 0);
 		push(clients, {
 			mac: mac,
 			ip: ip,
+			ipv4: type(dev.ipv4) == 'array' ? dev.ipv4 : (ip != '' ? [ ip ] : []),
+			ipv6: type(dev.ipv6) == 'array' ? dev.ipv6 : [],
 			hostname: label,
 			name: label,
-			iface: trim(`${dev.logical_iface || dev.iface || dev.ifname || ''}`),
+			iface: ifn,
+			logical_iface: ifn,
 			online: true,
-			rx_bytes: 0,
-			tx_bytes: 0,
+			metrics: m,
+			cumulative: cum,
+			rx_bytes: rx_b,
+			tx_bytes: tx_b,
 			down_bps: cr.down_bps,
 			up_bps: cr.up_bps
 		});

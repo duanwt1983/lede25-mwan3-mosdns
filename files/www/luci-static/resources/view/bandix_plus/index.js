@@ -16,9 +16,47 @@ var callGetOverview = rpc.declare({
 var callGetDevices = rpc.declare({
 	object: 'luci.bandix_plus',
 	method: 'getDevices',
-	params: [ 'iface', 'period' ],
+	params: [ 'iface', 'period', 'offset', 'limit' ],
 	expect: {}
 });
+
+var BPLUS_DEVICE_PAGE_SIZE = 150;
+var BPLUS_DEVICE_MAX_COUNT = 50000;
+
+function fetchAllDevices(iface, period) {
+	var offset = 0;
+	var allDevices = [];
+	var previousPageSignature = null;
+
+	function fetchPage() {
+		return callGetDevices(
+			iface || '',
+			period || '',
+			String(offset),
+			String(BPLUS_DEVICE_PAGE_SIZE)
+		).then(function (response) {
+			return unwrapData(response, []);
+		}).then(function (page) {
+			if (!Array.isArray(page))
+				return allDevices;
+			if (offset === 0 && page.length > BPLUS_DEVICE_PAGE_SIZE)
+				return page;
+			var signature = page.length
+				? (String(page[0] && (page[0].logical_iface || page[0].iface || '')) + '|' + String(page[0] && page[0].mac || '') + '|' + page.length)
+				: '';
+			if (offset > 0 && page.length > 0 && signature === previousPageSignature)
+				return allDevices;
+			previousPageSignature = signature;
+			allDevices = allDevices.concat(page);
+			if (page.length < BPLUS_DEVICE_PAGE_SIZE || allDevices.length >= BPLUS_DEVICE_MAX_COUNT)
+				return allDevices;
+			offset += page.length;
+			return fetchPage();
+		});
+	}
+
+	return fetchPage();
+}
 
 var callDeleteDevice = rpc.declare({
 	object: 'luci.bandix_plus',
@@ -1370,7 +1408,7 @@ var BandixView = view.extend({
 				self.overviewError = e.message || String(e);
 				return [];
 			}),
-			callGetDevices(devIface, p).then(function (r) { return unwrapData(r, []); }).catch(function (e) {
+			fetchAllDevices(devIface, p).catch(function (e) {
 				self.liveRefreshError = e.message || String(e);
 				return [];
 			})
@@ -1836,6 +1874,10 @@ var BandixView = view.extend({
 		var list = this.getFilteredDevices();
 		var key = this.deviceSortKey;
 		list.sort(function (a, b) {
+			var ao = (a && (a.online === true || a.online === 1 || a.online === '1')) ? 1 : 0;
+			var bo = (b && (b.online === true || b.online === 1 || b.online === '1')) ? 1 : 0;
+			if (ao !== bo)
+				return bo - ao;
 			var av, bv;
 			if (key === 'host') {
 				av = (a.hostname || '').toLowerCase();

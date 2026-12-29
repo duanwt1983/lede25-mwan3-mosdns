@@ -16,9 +16,51 @@ function loadBandixSettings() {
 var callGetDevices = rpc.declare({
 	object: 'luci.bandix_plus',
 	method: 'getDevices',
-	params: [ 'iface', 'period' ],
+	params: [ 'iface', 'period', 'offset', 'limit' ],
 	expect: {}
 });
+
+var BPLUS_PAGE_SIZE = 150;
+var BPLUS_MAX_DEVICES = 50000;
+
+function isDeviceOnline(d) {
+	return !!(d && (d.online === true || d.online === 1 || d.online === '1'));
+}
+
+function fetchAllDevices(iface, period) {
+	var offset = 0;
+	var all = [];
+	var prevSig = null;
+
+	function nextPage() {
+		return callGetDevices(
+			iface || '',
+			period || '',
+			String(offset),
+			String(BPLUS_PAGE_SIZE)
+		).then(function(r) {
+			return unwrapData(r, []);
+		}).then(function(page) {
+			if (!Array.isArray(page))
+				return all;
+			if (offset === 0 && page.length > BPLUS_PAGE_SIZE)
+				return page;
+			var sig = page.length
+				? (deviceIfaceName(page[0]) + '|' + (page[0].mac || '') + '|' + page.length)
+				: '';
+			if (offset > 0 && page.length > 0 && sig === prevSig)
+				return all;
+			prevSig = sig;
+			all = all.concat(page);
+			if (page.length < BPLUS_PAGE_SIZE || all.length >= BPLUS_MAX_DEVICES)
+				return all;
+			offset += page.length;
+			return nextPage();
+		});
+	}
+
+	return nextPage();
+}
 
 var callGetSchedules = rpc.declare({
 	object: 'luci.bandix_plus',
@@ -155,8 +197,10 @@ return baseclass.extend({
 	_settingsCtrl: null,
 	_devices: [],
 	_schedules: [],
+	_meta: null,
 	_iface: '',
 	_period: 'all',
+	_statusFilter: 'online',
 	_search: '',
 	_limitFilter: 'all',
 	_page: 1,
@@ -171,17 +215,19 @@ return baseclass.extend({
 
 	getQuery: function() {
 		return {
-			iface: this._iface || '',
-			period: this.applyPeriod(this._period)
+			iface: '',
+			period: this.applyPeriod(this._period),
+			status: this._statusFilter || 'online'
 		};
 	},
 
-	setSharedData: function(devices, schedules) {
+	setSharedData: function(devices, schedules, meta) {
 		if (!this._host)
 			return;
 		this._devices = Array.isArray(devices) ? devices : [];
 		if (schedules != null)
 			this._schedules = Array.isArray(schedules) ? schedules : ((schedules && schedules.schedules) || []);
+		this._meta = (meta && typeof meta === 'object') ? meta : null;
 		for (var i = 0; i < this._devices.length; i++) {
 			var d = this._devices[i];
 			if (d && !d.logical_iface && deviceIfaceName(d))
@@ -308,7 +354,9 @@ return baseclass.extend({
 		var devErr = null;
 		var schedErr = null;
 		return Promise.all([
-			this._fetchRpc(callGetDevices(this._iface || '', p), []).catch(function(e) {
+			fetchAllDevices('', p).catch(function(e) {
+				if (isAbortError(e))
+					return [];
 				devErr = e;
 				return [];
 			}),
@@ -349,6 +397,12 @@ return baseclass.extend({
 	_buildShell: function(title) {
 		var self = this;
 		this._el.search = E('input', { 'class': 'cbi-input-text bplus-devices-search', 'type': 'search', 'placeholder': '搜索 IP / MAC / 名称' });
+		this._el.status = E('select', { 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'online' }, [ '仅在线' ]),
+			E('option', { 'value': 'all' }, [ '全部状态' ]),
+			E('option', { 'value': 'offline' }, [ '仅离线' ])
+		]);
+		this._el.status.value = this._statusFilter || 'online';
 		this._el.limit = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'all' }, [ '全部限速状态' ]),
 			E('option', { 'value': 'limited' }, [ '已限速' ]),
@@ -386,6 +440,14 @@ return baseclass.extend({
 			self._page = 1;
 			self._renderTable();
 		});
+		this._el.status.addEventListener('change', function() {
+			self._statusFilter = self._el.status.value || 'online';
+			self._page = 1;
+			if (self._externalPoll && self._onRefreshRequest)
+				self._onRefreshRequest();
+			else
+				self._renderTable();
+		});
 		this._el.limit.addEventListener('change', function() {
 			self._limitFilter = self._el.limit.value || 'all';
 			self._page = 1;
@@ -394,10 +456,7 @@ return baseclass.extend({
 		this._el.iface.addEventListener('change', function() {
 			self._iface = self._el.iface.value || '';
 			self._page = 1;
-			if (self._externalPoll && self._onRefreshRequest)
-				self._onRefreshRequest();
-			else
-				self.refresh(false);
+			self._renderTable();
 		});
 		this._el.period.addEventListener('change', function() {
 			self._period = self._el.period.value || 'all';
@@ -458,6 +517,7 @@ return baseclass.extend({
 					]),
 					E('div', { 'class': 'bplus-inline-form bplus-device-toolbar' }, [
 						E('label', {}, [ '搜索 ', this._el.search ]),
+						E('label', {}, [ '状态 ', this._el.status ]),
 						E('label', {}, [ '限速 ', this._el.limit ]),
 						E('label', {}, [ '接口 ', this._el.iface ]),
 						E('label', {}, [ '时段 ', this._el.period ]),
@@ -507,10 +567,13 @@ return baseclass.extend({
 		return out;
 	},
 
-	_filteredDevices: function() {
+	_scopeDevices: function() {
 		var self = this;
 		var q = String(this._search || '').trim().toLowerCase();
+		var wantIface = String(this._iface || '').trim();
 		return this._devices.filter(function(d) {
+			if (wantIface && deviceIfaceName(d) !== wantIface)
+				return false;
 			if (q) {
 				var mac = String(d.mac || '').toLowerCase();
 				var host = String(d.hostname || '').toLowerCase();
@@ -525,6 +588,16 @@ return baseclass.extend({
 			}
 			return true;
 		});
+	},
+
+	_filteredDevices: function() {
+		var st = this._statusFilter || 'online';
+		var base = this._scopeDevices();
+		if (st === 'online')
+			return base.filter(isDeviceOnline);
+		if (st === 'offline')
+			return base.filter(function(d) { return !isDeviceOnline(d); });
+		return base;
 	},
 
 	_ifaceRank: function(name) {
@@ -565,6 +638,10 @@ return baseclass.extend({
 		var key = this._sortKey;
 		list = list.slice();
 		list.sort(function(a, b) {
+			var ao = isDeviceOnline(a) ? 1 : 0;
+			var bo = isDeviceOnline(b) ? 1 : 0;
+			if (ao !== bo)
+				return bo - ao;
 			var av, bv;
 			if (key === 'ipv4') { av = deviceFirstIpv4Uint(a); bv = deviceFirstIpv4Uint(b); }
 			else if (key === 'mac') { av = a.mac || ''; bv = b.mac || ''; }
@@ -576,8 +653,13 @@ return baseclass.extend({
 			var cmp = compareVal(av, bv);
 			if (cmp === 0 && (key === 'rate_down' || key === 'rate_up'))
 				cmp = compareVal(sumDownBps(a.metrics) + sumUpBps(a.metrics), sumDownBps(b.metrics) + sumUpBps(b.metrics));
-			if (cmp === 0) cmp = compareVal(a.mac || '', b.mac || '');
-			return self._sortAsc ? cmp : -cmp;
+			var dir = self._sortAsc ? cmp : -cmp;
+			if (dir !== 0)
+				return dir;
+			var ipCmp = compareVal(deviceFirstIpv4Uint(a), deviceFirstIpv4Uint(b));
+			if (ipCmp !== 0)
+				return ipCmp;
+			return compareVal(a.mac || '', b.mac || '');
 		});
 		return list;
 	},
@@ -630,10 +712,14 @@ return baseclass.extend({
 			E('th', {}, [ '操作' ])
 		]) ]);
 
+		var scope = this._scopeDevices();
+		var scopeOnline = 0;
+		for (var si = 0; si < scope.length; si++)
+			if (isDeviceOnline(scope[si])) scopeOnline++;
 		var list = this._groupedDevices(this._filteredDevices());
 		var online = 0;
 		for (var oi = 0; oi < list.length; oi++)
-			if (list[oi].online) online++;
+			if (isDeviceOnline(list[oi])) online++;
 
 		var pageSize = Math.max(5, asNum(this._pageSize) || 20);
 		var total = list.length;
@@ -642,8 +728,21 @@ return baseclass.extend({
 		if (this._page < 1) this._page = 1;
 		var pageList = list.slice((this._page - 1) * pageSize, (this._page - 1) * pageSize + pageSize);
 
-		if (this._el.count)
-			this._el.count.textContent = '在线 ' + String(online) + ' / ' + String(total);
+		if (this._el.count) {
+			var st = this._statusFilter || 'online';
+			var unnarrowed = !String(this._search || '').trim() && !String(this._iface || '').trim() && this._limitFilter === 'all';
+			var histTotal = (unnarrowed && this._meta && this._meta.totalAll > scope.length)
+				? this._meta.totalAll : scope.length;
+			if (st === 'online') {
+				this._el.count.textContent = histTotal > online
+					? ('在线 ' + String(online) + '（历史记录 ' + String(histTotal) + '）')
+					: ('在线 ' + String(online));
+			} else if (st === 'offline') {
+				this._el.count.textContent = '离线 ' + String(total) + ' / 共 ' + String(histTotal);
+			} else {
+				this._el.count.textContent = '在线 ' + String(scopeOnline) + ' / 共 ' + String(histTotal);
+			}
+		}
 		if (this._el.pagePrev) this._el.pagePrev.disabled = this._page <= 1;
 		if (this._el.pageNext) this._el.pageNext.disabled = this._page >= totalPages;
 
@@ -670,7 +769,7 @@ return baseclass.extend({
 			var rules = this._rulesForDevice(d);
 			var ruleTxt = rules.length ? ('已配置 ' + rules.length + ' 条') : '无规则';
 			var iface = deviceIfaceName(d) || '';
-			body.appendChild(E('tr', { 'class': d.online ? 'is-online' : 'is-offline' }, [
+			body.appendChild(E('tr', { 'class': isDeviceOnline(d) ? 'is-online' : 'is-offline' }, [
 				E('td', {}, [ iface || '—' ]),
 				E('td', {}, [ host ]),
 				E('td', { 'class': 'bplus-mono' }, [ d.mac || '—' ]),
