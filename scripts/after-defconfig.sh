@@ -131,11 +131,15 @@ select_wanted() {
   force_y CONFIG_VMDK_IMAGES
   force_y CONFIG_CCACHE
   force_n CONFIG_TARGET_IMAGES_GZIP
+  # coolsnowwolf/lede defaulted USE_APK=y in Dec 2026; this repo uses opkg.
+  force_n CONFIG_USE_APK
+  enable_pkg opkg
 }
 
 strip_unwanted() {
   for p in \
     uhttpd uhttpd-mod-ubus luci-ssl luci-ssl-openssl luci-ssl-nginx luci-light \
+    apk-openssl apk-mbedtls \
     nftables-nojson \
     libustream-mbedtls \
     luci-app-daed daed luci-i18n-daed-zh-cn \

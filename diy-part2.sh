@@ -375,8 +375,10 @@ fi
 # Lean package name uses hyphens; the nft port Makefile uses underscores.
 sed -i 's/libnetfilter_conntrack/libnetfilter-conntrack/g' package/mwan3/Makefile
 
-# samba4 -> gettext-full/host. Lean 0.22.5 tarball is already bootstrapped.
-if [ -f package/libs/gettext-full/Makefile ]; then
+# samba4 -> gettext-full/host. Only Lean's old 0.22.5 tarball skipped bootstrap;
+# 0.24.2+ aligns with stable-202507 gnulib and patches autogen.sh / Makefile.am,
+# so stripping Host/Bootstrap or GNULIB_SRCDIR breaks gettext-full [host].
+if [ -f package/libs/gettext-full/Makefile ] && grep -q '^PKG_VERSION:=0\.22\.' package/libs/gettext-full/Makefile; then
   sed -i \
     -e '/call Host\/Bootstrap/d' \
     -e '/call Build\/Bootstrap/d' \
