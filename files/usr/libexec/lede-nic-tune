@@ -1,0 +1,37 @@
+#!/bin/sh
+# Disable software RPS on multi-queue NICs and enlarge ring buffers safely.
+set +e
+
+# Clear rps_cpus so hardware RSS/MSI-X queues distribute load across cores.
+for f in /sys/class/net/eth*/queues/rx-*/rps_cpus; do
+	[ -w "$f" ] && echo 00 > "$f" 2>/dev/null || true
+done
+
+command -v ethtool >/dev/null 2>&1 || exit 0
+
+tune_ring() {
+	local dev="$1" target="$2" max_rx max_tx rx tx
+	[ -d "/sys/class/net/$dev" ] || return 0
+	[ "$(cat "/sys/class/net/$dev/operstate" 2>/dev/null)" = "up" ] || return 0
+	max_rx=$(ethtool -g "$dev" 2>/dev/null | awk '/Pre-set maximums:/{s=1;next} s&&/^RX:/{print $2; exit}')
+	max_tx=$(ethtool -g "$dev" 2>/dev/null | awk '/Pre-set maximums:/{s=1;next} s&&/^TX:/{print $2; exit}')
+	[ -n "$max_rx" ] && [ -n "$max_tx" ] || return 0
+	rx="$target"
+	tx="$target"
+	[ "$max_rx" -lt "$rx" ] && rx="$max_rx"
+	[ "$max_tx" -lt "$tx" ] && tx="$max_tx"
+	ethtool -G "$dev" rx "$rx" tx "$tx" >/dev/null 2>&1 || true
+}
+
+for d in /sys/class/net/eth*; do
+	[ -d "$d" ] || continue
+	dev="${d##*/}"
+	speed=$(cat "$d/speed" 2>/dev/null || echo 0)
+	if [ "$speed" -ge 10000 ] 2>/dev/null; then
+		tune_ring "$dev" 2048
+	elif [ "$speed" -ge 1000 ] 2>/dev/null; then
+		tune_ring "$dev" 1024
+	fi
+done
+
+exit 0

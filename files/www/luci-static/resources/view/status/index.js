@@ -25,32 +25,22 @@ const callRateHist = rpc.declare({
 	expect: {}
 });
 
-const callBandixDevices = rpc.declare({
-	object: 'luci.bandix_plus',
-	method: 'getDevices',
-	params: [ 'iface', 'period', 'offset', 'limit' ],
-	expect: {}
-});
+/* bandix-plus 已移除：以下兼容桩直接返回空结果，避免拓扑页触发失效 RPC 报错。 */
+const callBandixDevices = function() {
+	return Promise.resolve({ ok: true, data: { devices: [], total: 0 } });
+};
 
-const callBandixSchedules = rpc.declare({
-	object: 'luci.bandix_plus',
-	method: 'getSchedules',
-	expect: {}
-});
+const callBandixSchedules = function() {
+	return Promise.resolve({ ok: true, data: [] });
+};
 
-const callBandixOverview = rpc.declare({
-	object: 'luci.bandix_plus',
-	method: 'getOverview',
-	params: [ 'period' ],
-	expect: {}
-});
+const callBandixOverview = function() {
+	return Promise.resolve({ ok: true, data: null });
+};
 
-const callBandixTrend = rpc.declare({
-	object: 'luci.bandix_plus',
-	method: 'getTrend',
-	params: [ 'iface', 'mac', 'traffic_type', 'direction' ],
-	expect: {}
-});
+const callBandixTrend = function() {
+	return Promise.resolve({ ok: true, data: [] });
+};
 
 const callWanRestart = rpc.declare({
 	object: 'wanmonitor',

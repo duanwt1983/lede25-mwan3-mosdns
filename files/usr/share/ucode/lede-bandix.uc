@@ -7,6 +7,9 @@ import { is_lan_dev, lan_ifaces } from '/usr/share/ucode/lede-lans.uc';
 
 const BPLUS_CACHE = '/tmp/lede-bandix-snap.json';
 const BPLUS_CACHE_TTL = 4;
+const PREV_IF_FILE = '/tmp/lede-traffic-prev.json';
+const HIST_FILE = '/tmp/lede-traffic-history.json';
+const HIST_MAX = 120;
 
 function lc(s) {
 	s = `${s}`;
@@ -74,31 +77,150 @@ function bandix_cache_read() {
 	return null;
 }
 
-/* Bandix 不可用时返回 null，不使用过期缓存兜底。 */
+function read_num(path) {
+	let s = trim(readfile(path) || '');
+	if (s == '')
+		return 0;
+	return +s;
+}
+
+function collect_iface_snapshot() {
+	let now = time();
+	let prev = {};
+	try { prev = json(readfile(PREV_IF_FILE) || '{}') || {}; } catch (e) {}
+	let prev_t = +(prev._t || 0);
+	let dt = (prev_t > 0 && now > prev_t) ? (now - prev_t) : 0;
+
+	let cur = { _t: now };
+	let interfaces = [];
+	let hist_point = { t: now, ifaces: {} };
+
+	let p = popen('ls /sys/class/net 2>/dev/null', 'r');
+	let raw = p ? (p.read('all') || '') : '';
+	if (p) p.close();
+
+	let lines = split(raw, '\n');
+	for (let i = 0; i < length(lines); i++) {
+		let ifn = trim(lines[i]);
+		if (ifn == '' || ifn == 'lo')
+			continue;
+		let rx = read_num('/sys/class/net/' + ifn + '/statistics/rx_bytes');
+		let tx = read_num('/sys/class/net/' + ifn + '/statistics/tx_bytes');
+		cur[ifn] = { rx: rx, tx: tx };
+
+		let rx_bps = 0;
+		let tx_bps = 0;
+		if (dt > 0 && type(prev[ifn]) == 'object') {
+			let drx = rx - +(prev[ifn].rx || 0);
+			let dtx = tx - +(prev[ifn].tx || 0);
+			if (drx >= 0) rx_bps = int(drx / dt);
+			if (dtx >= 0) tx_bps = int(dtx / dt);
+		}
+		let lan = is_lan_dev(ifn);
+		push(interfaces, {
+			ifname: ifn,
+			zone: lan ? 'lan' : 'wan',
+			metrics: {
+				up_v4_bps: rx_bps,
+				up_v6_bps: 0,
+				down_v4_bps: tx_bps,
+				down_v6_bps: 0
+			}
+		});
+		hist_point.ifaces[ifn] = {
+			down_bps: lan ? tx_bps : rx_bps,
+			up_bps: lan ? rx_bps : tx_bps
+		};
+	}
+
+	try { writefile(PREV_IF_FILE, sprintf('%J', cur)); } catch (e) {}
+
+	let hist = [];
+	try { hist = json(readfile(HIST_FILE) || '[]') || []; } catch (e) {}
+	if (type(hist) != 'array')
+		hist = [];
+	push(hist, hist_point);
+	if (length(hist) > HIST_MAX)
+		hist = slice(hist, length(hist) - HIST_MAX);
+	try { writefile(HIST_FILE, sprintf('%J', hist)); } catch (e) {}
+
+	return interfaces;
+}
+
+function collect_conntrack_devices() {
+	let devs = [];
+	let by_ip = {};
+	let p = popen('conntrack -L -o extended 2>/dev/null', 'r');
+	if (!p)
+		return devs;
+	let line;
+	while ((line = p.read('line')) != null) {
+		let src = '';
+		let dst = '';
+		let bytes = [];
+		let m;
+		if ((m = match(line, /src=([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/)) != null)
+			src = m[1];
+		if ((m = match(line, /dst=([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/)) != null)
+			dst = m[1];
+		let rest = line;
+		while ((m = match(rest, /bytes=([0-9]+)/)) != null) {
+			push(bytes, +m[1]);
+			rest = substr(rest, index(rest, m[0]) + length(m[0]));
+		}
+		if (src == '' || length(bytes) == 0)
+			continue;
+		let up_b = bytes[0] || 0;
+		let down_b = (length(bytes) > 1) ? (bytes[1] || 0) : 0;
+		if (!by_ip[src])
+			by_ip[src] = { rx_bytes: 0, tx_bytes: 0 };
+		by_ip[src].tx_bytes += up_b;
+		by_ip[src].rx_bytes += down_b;
+	}
+	p.close();
+
+	for (let ip in by_ip) {
+		if (index(ip, '192.168.') != 0 && index(ip, '10.') != 0 && index(ip, '172.') != 0)
+			continue;
+		push(devs, {
+			mac: '',
+			ipv4: [ ip ],
+			ipv6: [],
+			hostname: '',
+			logical_iface: 'br-lan',
+			online: true,
+			metrics: {
+				down_v4_bps: 0,
+				down_v6_bps: 0,
+				up_v4_bps: 0,
+				up_v6_bps: 0
+			},
+			cumulative: {
+				down_v4_bytes: by_ip[ip].rx_bytes,
+				down_v6_bytes: 0,
+				up_v4_bytes: by_ip[ip].tx_bytes,
+				up_v6_bytes: 0
+			}
+		});
+	}
+	return devs;
+}
+
+/* 轻量采集：直接读取 /sys/class/net 统计和 conntrack，不依赖 bandix-plus。 */
 export function bandix_load(use_cache) {
 	let cached = bandix_cache_read();
 	if (use_cache && cached && time() - +(cached._t || 0) <= BPLUS_CACHE_TTL)
 		return cached;
 
-	let port = bandix_port();
-	let p = popen(sprintf('curl -sf --connect-timeout 1 --max-time 3 http://127.0.0.1:%d/api/snapshot 2>/dev/null', port), 'r');
-	if (!p)
-		return null;
-	let raw = p.read('all') || '';
-	p.close();
-	if (raw == '')
-		return null;
-
-	let j = null;
-	try {
-		j = json(raw);
-	} catch (e) {
-		return null;
-	}
-	if (!j || !j.ok || type(j.data) != 'object')
-		return null;
-
-	j._t = time();
+	let j = {
+		ok: true,
+		_t: time(),
+		source: 'sysfs+conntrack',
+		data: {
+			interfaces: collect_iface_snapshot(),
+			devices: collect_conntrack_devices()
+		}
+	};
 	try {
 		writefile(BPLUS_CACHE, sprintf('%J', j));
 	} catch (e) {}

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Disable packet_steering by default for multi-queue x86 NICs.
+uci -q set network.globals.packet_steering='0'
+uci -q commit network
+
+chmod +x /usr/libexec/lede-nic-tune /etc/init.d/lede-nic-tune 2>/dev/null || true
+[ -x /etc/init.d/lede-nic-tune ] && /etc/init.d/lede-nic-tune enable 2>/dev/null || true
+exit 0

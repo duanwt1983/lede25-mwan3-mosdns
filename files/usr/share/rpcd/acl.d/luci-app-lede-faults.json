@@ -1,0 +1,10 @@
+{
+	"luci-app-lede-faults": {
+		"description": "Grant access to fault detection diagnostics",
+		"read": {
+			"ubus": {
+				"lede-faults": [ "scan", "probe" ]
+			}
+		}
+	}
+}

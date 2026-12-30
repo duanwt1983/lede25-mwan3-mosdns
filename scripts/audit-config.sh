@@ -11,8 +11,8 @@ must_y=(
   CONFIG_PACKAGE_mosdns
   CONFIG_PACKAGE_mosdns-mwan
   CONFIG_PACKAGE_librespeed-go
-  CONFIG_PACKAGE_bandix-plus
-  CONFIG_PACKAGE_luci-app-bandix-plus
+  CONFIG_PACKAGE_conntrack
+  CONFIG_PACKAGE_irqbalance
   CONFIG_PACKAGE_luci-app-samba4
   CONFIG_PACKAGE_samba4-server
   CONFIG_PACKAGE_luci-app-diskman

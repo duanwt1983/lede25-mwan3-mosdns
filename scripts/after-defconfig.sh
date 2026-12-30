@@ -68,9 +68,11 @@ select_wanted() {
   enable_pkg luci-app-ddns-go
   enable_pkg ddns-go
   enable_pkg librespeed-go
-  enable_pkg bandix-plus
-  enable_pkg luci-app-bandix-plus
-  enable_pkg luci-i18n-bandix-plus-zh-cn
+  disable_pkg bandix-plus
+  disable_pkg luci-app-bandix-plus
+  disable_pkg luci-i18n-bandix-plus-zh-cn
+  enable_pkg conntrack
+  enable_pkg irqbalance
   enable_pkg luci-app-samba4
   enable_pkg luci-i18n-samba4-zh-cn
   enable_pkg samba4-server

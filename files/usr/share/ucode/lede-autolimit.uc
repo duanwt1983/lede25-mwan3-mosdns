@@ -307,89 +307,66 @@ function device_iface(dev) {
 	return trim(dev.logical_iface || dev.iface || dev.ifname || '');
 }
 
-function bandix_list_schedules() {
-	let raw = bandix_curl('GET', bandix_base() + '/api/rate_limit/schedules', null);
-	let j = bandix_parse(raw);
-	if (!j)
-		return [];
-	let data = j.data;
-	if (type(data) == 'array')
-		return data;
-	if (type(data) == 'object' && type(data.schedules) == 'array')
-		return data.schedules;
-	if (type(data) == 'object' && type(data.items) == 'array')
-		return data.items;
-	return [];
+function nft_ensure_table() {
+	system('nft add table inet lede_limit 2>/dev/null || true');
+	system('nft add chain inet lede_limit forward "{ type filter hook forward priority 10; policy accept; }" 2>/dev/null || true');
 }
 
-function schedule_id_from_response(j) {
-	if (!j || type(j) != 'object')
-		return '';
-	if (j.data != null) {
-		if (type(j.data) == 'object' && j.data.id != null)
-			return `${j.data.id}`;
-		if (type(j.data) == 'string' || type(j.data) == 'number')
-			return `${j.data}`;
+function nft_mac_tag(mac) {
+	return 'lede-autolimit:' + norm_mac(mac);
+}
+
+function bandix_list_schedules() {
+	let p = popen('nft -a list chain inet lede_limit forward 2>/dev/null', 'r');
+	if (!p)
+		return [];
+	let out = [];
+	let line;
+	while ((line = p.read('line')) != null) {
+		let mh = match(line, /handle ([0-9]+)/);
+		let mc = match(line, /comment "lede-autolimit:([^"]+)"/);
+		if (mh && mc)
+			push(out, { id: mh[1], mac: mc[1], iface: 'br-lan' });
 	}
-	if (j.id != null)
-		return `${j.id}`;
-	return '';
+	p.close();
+	return out;
 }
 
 function bandix_create_auto_schedule(iface, mac, down_kbps, up_kbps) {
-	let payload = {
-		iface: iface,
-		mac: mac,
-		time_slot: {
-			start: '00:00',
-			end: '23:59',
-			days: [ 1, 2, 3, 4, 5, 6, 7 ]
-		},
-		down_v4_kbps: +(down_kbps || 0),
-		down_v6_kbps: 0,
-		up_v4_kbps: +(up_kbps || 0),
-		up_v6_kbps: 0
-	};
-	let raw = bandix_curl('POST', bandix_base() + '/api/rate_limit/schedules', payload);
-	let j = bandix_parse(raw);
-	if (!bandix_ok(raw)) {
-		let err = 'create failed';
-		if (j && j.error)
-			err = j.error;
-		return { ok: false, error: err, id: '' };
-	}
-	let sid = schedule_id_from_response(j);
-	if (sid == '') {
-		let list = bandix_list_schedules();
-		let mk = norm_mac(mac);
-		for (let i = length(list) - 1; i >= 0; i--) {
-			let r = list[i];
-			if (norm_mac(r.mac) == mk && trim(r.iface || '') == trim(iface || '')) {
-				sid = `${r.id || ''}`;
-				if (sid != '')
-					break;
-			}
-		}
-	}
-	if (sid == '')
-		return { ok: false, error: 'no schedule id', id: '' };
-	return { ok: true, id: sid };
+	let mk = norm_mac(mac);
+	if (mk == '')
+		return { ok: false, error: 'invalid mac', id: '' };
+	nft_ensure_table();
+	let tag = nft_mac_tag(mk);
+	let dk = int((+(down_kbps || 0) * 125) / 1000);
+	let uk = int((+(up_kbps || 0) * 125) / 1000);
+	if (dk > 0)
+		system(sprintf('nft add rule inet lede_limit forward ether daddr %s limit rate over %d kbytes/second drop comment "%s" 2>/dev/null', mk, dk, tag));
+	if (uk > 0)
+		system(sprintf('nft add rule inet lede_limit forward ether saddr %s limit rate over %d kbytes/second drop comment "%s" 2>/dev/null', mk, uk, tag));
+	return { ok: true, id: tag };
 }
 
 export function bandix_delete_schedule(id) {
 	if (id == null || `${id}` == '')
 		return false;
-	let url = bandix_base() + '/api/rate_limit/schedules/' + replace(`${id}`, /\+/g, '%2B');
-	let raw = bandix_curl('DELETE', url, null);
-	if (bandix_ok(raw))
-		return true;
-	let j = bandix_parse(raw);
-	if (j && j.error != null) {
-		let err = lc(`${j.error}`);
-		if (match(err, /not found/) != null || match(err, /unknown/) != null)
-			return true;
+	let s = `${id}`;
+	let p = popen('nft -a list chain inet lede_limit forward 2>/dev/null', 'r');
+	if (!p)
+		return false;
+	let handles = [];
+	let line;
+	while ((line = p.read('line')) != null) {
+		let mh = match(line, /handle ([0-9]+)/);
+		if (!mh)
+			continue;
+		if (mh[1] == s || index(line, 'comment "' + s + '"') >= 0 || index(line, 'lede-autolimit:' + norm_mac(s)) >= 0)
+			push(handles, mh[1]);
 	}
-	return raw == null || raw == '';
+	p.close();
+	for (let i = 0; i < length(handles); i++)
+		system(sprintf('nft delete rule inet lede_limit forward handle %s 2>/dev/null || true', handles[i]));
+	return true;
 }
 
 function bandix_clear_schedules_for_mac(mac, iface) {

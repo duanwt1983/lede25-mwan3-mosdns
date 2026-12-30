@@ -1,0 +1,13 @@
+{
+	"admin/status/faults": {
+		"title": "故障检测",
+		"order": 9,
+		"action": {
+			"type": "view",
+			"path": "status/faults"
+		},
+		"depends": {
+			"acl": [ "luci-app-lede-faults" ]
+		}
+	}
+}

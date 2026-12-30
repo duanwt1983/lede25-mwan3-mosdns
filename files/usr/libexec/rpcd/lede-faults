@@ -1,0 +1,362 @@
+#!/usr/bin/env ucode
+'use strict';
+
+import { cursor } from 'uci';
+import { readfile, popen } from 'fs';
+
+function trim(s) {
+	return replace(`${s ?? ''}`, /^\s+|\s+$/g, '');
+}
+
+function cmd_out(cmd) {
+	let p = popen(cmd, 'r');
+	if (!p)
+		return '';
+	let out = p.read('all') || '';
+	p.close();
+	return out;
+}
+
+function check_hardware() {
+	let items = [];
+
+	// NIC link errors & drops
+	let raw = cmd_out('ls /sys/class/net 2>/dev/null');
+	let ifaces = split(raw, '\n');
+	for (let i = 0; i < length(ifaces); i++) {
+		let ifn = trim(ifaces[i]);
+		if (ifn == '' || ifn == 'lo' || index(ifn, 'veth') == 0)
+			continue;
+		let rx_err = +(trim(readfile('/sys/class/net/' + ifn + '/statistics/rx_errors') || '0'));
+		let tx_err = +(trim(readfile('/sys/class/net/' + ifn + '/statistics/tx_errors') || '0'));
+		let rx_drop = +(trim(readfile('/sys/class/net/' + ifn + '/statistics/rx_dropped') || '0'));
+		let tx_drop = +(trim(readfile('/sys/class/net/' + ifn + '/statistics/tx_dropped') || '0'));
+		if (rx_err > 100 || tx_err > 100) {
+			push(items, {
+				id: 'nic-err-' + ifn,
+				level: 'error',
+				title: '网卡 ' + ifn + ' 存在错误包',
+				detail: sprintf('rx_errors=%d, tx_errors=%d', rx_err, tx_err),
+				suggestion: '检查网线/光模块接触、交换机端口或网卡驱动兼容性。'
+			});
+		} else if (rx_drop > 1000 || tx_drop > 1000) {
+			push(items, {
+				id: 'nic-drop-' + ifn,
+				level: 'warn',
+				title: '网卡 ' + ifn + ' 丢包偏高',
+				detail: sprintf('rx_dropped=%d, tx_dropped=%d', rx_drop, tx_drop),
+				suggestion: '可增大 Ring Buffer 或检查软中断/CPU 负载是否打满。'
+			});
+		}
+	}
+
+	// CPU temperature
+	let max_temp = 0;
+	let tlist = split(cmd_out('ls /sys/class/thermal/thermal_zone*/temp 2>/dev/null'), '\n');
+	for (let i = 0; i < length(tlist); i++) {
+		let path = trim(tlist[i]);
+		if (path == '')
+			continue;
+		let v = +(trim(readfile(path) || '0'));
+		if (v > 1000)
+			v = int(v / 1000);
+		if (v > max_temp)
+			max_temp = v;
+	}
+	if (max_temp > 0) {
+		push(items, {
+			id: 'cpu-temp',
+			level: max_temp >= 85 ? 'error' : (max_temp >= 75 ? 'warn' : 'ok'),
+			title: 'CPU 温度: ' + max_temp + '°C',
+			detail: max_temp >= 85 ? '温度过高，可能触发降频导致网速变慢' : '温度在正常范围内',
+			suggestion: max_temp >= 75 ? '检查散热风扇、导热硅脂或机箱风道。' : ''
+		});
+	}
+
+	// Disk usage
+	let df_out = cmd_out('df -P / /overlay 2>/dev/null | tail -n +2');
+	let df_lines = split(df_out, '\n');
+	for (let i = 0; i < length(df_lines); i++) {
+		let l = trim(df_lines[i]);
+		if (l == '')
+			continue;
+		let m = match(l, /\s([0-9]+)%\s+(\/\S*)$/);
+		if (!m)
+			continue;
+		let pct = +m[1];
+		let mnt = m[2];
+		if (pct >= 90) {
+			push(items, {
+				id: 'disk-' + mnt,
+				level: pct >= 95 ? 'error' : 'warn',
+				title: '存储空间紧张: ' + mnt + ' (' + pct + '%)',
+				detail: '空间不足可能导致日志/配置写入失败或服务异常',
+				suggestion: '清理临时日志、缓存或无用软件包。'
+			});
+		}
+	}
+
+	if (length(items) == 0) {
+		push(items, {
+			id: 'hw-ok',
+			level: 'ok',
+			title: '硬件状态正常',
+			detail: '未检测到网卡错误包、过热或存储空间告急。',
+			suggestion: ''
+		});
+	}
+	return items;
+}
+
+function check_software() {
+	let items = [];
+
+	// Conntrack utilization & per-IP top check (ISP throttling risk)
+	let ct_count = +(trim(readfile('/proc/sys/net/netfilter/nf_conntrack_count') || '0'));
+	let ct_max = +(trim(readfile('/proc/sys/net/netfilter/nf_conntrack_max') || '0'));
+	if (ct_max > 0) {
+		let pct = int((ct_count * 100) / ct_max);
+		let lvl = (pct >= 85 || ct_count >= 8000) ? 'error' : ((pct >= 70 || ct_count >= 4000) ? 'warn' : 'ok');
+		let sug = '';
+		if (pct >= 70)
+			sug = '连接表占比偏高，建议排查异常发包/P2P 或调大 nf_conntrack_max。';
+		else if (ct_count >= 4000)
+			sug = '总连接数偏高，部分家用宽带运营商可能在 3000~8000 连接数时触发限速或风控。';
+		push(items, {
+			id: 'conntrack',
+			level: lvl,
+			title: sprintf('连接跟踪表: %d / %d (%d%%)', ct_count, ct_max, pct),
+			detail: lvl == 'ok' ? '连接数与余量均在正常范围内' : '连接数偏高，存在丢包或运营商限速风险',
+			suggestion: sug
+		});
+	}
+
+	// Single-IP high connection count check
+	let top_ct = trim(cmd_out("conntrack -L 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^src=/){split($i,a,\"=\"); c[a[2]]++; break}} END{for(k in c) print c[k], k}' | sort -rn | head -n 1"));
+	if (top_ct != '') {
+		let tp = split(top_ct, ' ');
+		let tcnt = +(tp[0] || 0);
+		let tip = trim(tp[1] || '');
+		if (tip != '' && tcnt >= 800) {
+			push(items, {
+				id: 'conntrack-top-ip',
+				level: tcnt >= 2000 ? 'error' : 'warn',
+				title: sprintf('单 IP 连接数异常: %s (%d 条)', tip, tcnt),
+				detail: '单个设备占用大量连接数，常见于 P2P/BT、挂机软件或异常扫描',
+				suggestion: '可在自动限速或防火墙中对该 IP 限流排查。'
+			});
+		}
+	}
+
+	// Memory usage
+	let meminfo = readfile('/proc/meminfo') || '';
+	let mt = match(meminfo, /MemTotal:\s+([0-9]+)/);
+	let ma = match(meminfo, /MemAvailable:\s+([0-9]+)/);
+	if (mt && ma && +mt[1] > 0) {
+		let used_pct = int(((+mt[1] - +ma[1]) * 100) / +mt[1]);
+		push(items, {
+			id: 'memory',
+			level: used_pct >= 90 ? 'error' : (used_pct >= 80 ? 'warn' : 'ok'),
+			title: sprintf('内存占用: %d%%', used_pct),
+			detail: sprintf('可用约 %d MB / 总计 %d MB', int(+ma[1] / 1024), int(+mt[1] / 1024)),
+			suggestion: used_pct >= 80 ? '排查高内存占用进程，必要时重启异常插件。' : ''
+		});
+	}
+
+	// Critical services
+	let svcs = [ 'dnsmasq', 'rpcd' ];
+	let ps = cmd_out('ps w 2>/dev/null');
+	for (let i = 0; i < length(svcs); i++) {
+		let s = svcs[i];
+		if (index(ps, s) < 0) {
+			push(items, {
+				id: 'svc-' + s,
+				level: 'error',
+				title: '关键服务未运行: ' + s,
+				detail: '可能导致 DHCP/DNS 或 LuCI 页面异常',
+				suggestion: '尝试重启服务: /etc/init.d/' + s + ' restart'
+			});
+		}
+	}
+
+	return items;
+}
+
+function check_wan() {
+	let items = [];
+
+	// Default route
+	let rt = trim(cmd_out('ip route show default 2>/dev/null'));
+	if (rt == '') {
+		push(items, {
+			id: 'wan-route',
+			level: 'error',
+			title: '无默认外网路由',
+			detail: 'WAN 口可能未拨号成功或未获取到网关',
+			suggestion: '检查 WAN 接口状态、PPPoE 账号密码或光猫状态。'
+		});
+		return items;
+	}
+
+	// Ping public DNS
+	let targets = [ '223.5.5.5', '119.29.29.29' ];
+	for (let i = 0; i < length(targets); i++) {
+		let ip = targets[i];
+		let pout = cmd_out('ping -c 3 -W 2 ' + ip + ' 2>/dev/null');
+		let ml = match(pout, /([0-9]+)% packet loss/);
+		let mr = match(pout, /=\s*[0-9.]+\/([0-9.]+)\//);
+		let loss = ml ? +ml[1] : 100;
+		let rtt = mr ? +mr[1] : 0;
+		let lvl = 'ok';
+		let sug = '';
+		if (loss >= 100) {
+			lvl = 'error';
+			sug = '外网完全不通，检查光猫、运营商线路或防火墙。';
+		} else if (loss >= 20 || rtt >= 150) {
+			lvl = 'warn';
+			sug = '存在明显丢包或高延迟，可能导致网页慢或视频卡顿。';
+		}
+		push(items, {
+			id: 'wan-ping-' + ip,
+			level: lvl,
+			title: sprintf('外网连通性 (%s): 丢包 %d%%, 延迟 %.1f ms', ip, loss, rtt),
+			detail: lvl == 'ok' ? '链路延迟与丢包正常' : '外网质量异常',
+			suggestion: sug
+		});
+	}
+
+	return items;
+}
+
+function check_lan() {
+	let items = [];
+
+	// DHCP pool free count
+	let ctx = cursor();
+	try { ctx.load('dhcp'); } catch (e) {}
+	let limit = +(ctx.get('dhcp', 'lan', 'limit') || 0);
+	let lease_raw = trim(readfile('/tmp/dhcp.leases') || '');
+	let lease_cnt = lease_raw == '' ? 0 : length(split(lease_raw, '\n'));
+	if (limit > 0) {
+		let free = limit - lease_cnt;
+		if (free < 0) free = 0;
+		let lvl = free <= 5 ? 'error' : (free <= 15 ? 'warn' : 'ok');
+		push(items, {
+			id: 'lan-dhcp',
+			level: lvl,
+			title: sprintf('DHCP 地址池: 已用 %d / %d (剩余 %d)', lease_cnt, limit, free),
+			detail: lvl == 'ok' ? 'IP 地址池余量充足' : '地址池接近耗尽，新设备可能无法获取 IP',
+			suggestion: lvl == 'ok' ? '' : '增大 DHCP 地址池范围或缩短租约时间。'
+		});
+	}
+
+	// Neighbor FAILED/INCOMPLETE count
+	let neigh = cmd_out('ip neigh show 2>/dev/null');
+	let bad = 0;
+	let nlines = split(neigh, '\n');
+	for (let i = 0; i < length(nlines); i++) {
+		if (index(nlines[i], 'FAILED') >= 0)
+			bad++;
+	}
+	if (bad > 20) {
+		push(items, {
+			id: 'lan-arp',
+			level: 'warn',
+			title: '内网 ARP 解析失败记录偏多: ' + bad,
+			detail: '可能存在大量离线扫描或异常设备',
+			suggestion: '排查局域网内是否有扫描器、异常终端或环路。'
+		});
+	}
+
+	if (length(items) == 0) {
+		push(items, {
+			id: 'lan-ok',
+			level: 'ok',
+			title: '内网状态正常',
+			detail: '未发现 DHCP 耗尽或异常 ARP 记录。',
+			suggestion: ''
+		});
+	}
+	return items;
+}
+
+function probe_url(url) {
+	url = trim(`${url || ''}`);
+	if (url == '')
+		return { ok: false, error: '请输入要诊断的网址或域名' };
+	if (index(url, 'http://') != 0 && index(url, 'https://') != 0)
+		url = 'https://' + url;
+	// Allow only safe URL characters to prevent shell injection.
+	if (!match(url, /^https?:\/\/[A-Za-z0-9._:\/?&=~#%-]+$/))
+		return { ok: false, error: '网址格式不合法' };
+
+	let fmt = '%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total}';
+	let out = trim(cmd_out(sprintf("curl -o /dev/null -sS -L --connect-timeout 5 --max-time 12 -w '%s' '%s' 2>&1", fmt, url)));
+	let parts = split(out, ' ');
+	if (length(parts) < 6) {
+		return { ok: false, error: '访问失败: ' + out };
+	}
+	let code = +parts[0];
+	let dns = +parts[1];
+	let tcp = +parts[2];
+	let tls = +parts[3];
+	let ttfb = +parts[4];
+	let total = +parts[5];
+
+	let reason = '访问速度正常';
+	let level = 'ok';
+	if (code == 0) {
+		reason = '无法建立连接（可能 DNS 失败、被阻断或对方服务器不可达）';
+		level = 'error';
+	} else if (dns >= 0.5) {
+		reason = 'DNS 解析偏慢，建议检查上游 DNS / MosDNS 配置';
+		level = 'warn';
+	} else if ((tcp - dns) >= 0.5) {
+		reason = 'TCP 建连偏慢，可能存在外网丢包、线路绕路或被限速';
+		level = 'warn';
+	} else if (tls > 0 && (tls - tcp) >= 0.8) {
+		reason = 'TLS 握手偏慢，可能存在丢包或代理节点延迟高';
+		level = 'warn';
+	} else if ((ttfb - (tls > 0 ? tls : tcp)) >= 1.5) {
+		reason = '对方服务器响应慢（首字节耗时高），通常不是本地路由问题';
+		level = 'warn';
+	} else if (total >= 3.0) {
+		reason = '整体耗时偏长，可能带宽不足或目标站点限速';
+		level = 'warn';
+	}
+
+	return {
+		ok: true,
+		url: url,
+		http_code: code,
+		dns_ms: int(dns * 1000),
+		tcp_ms: int(tcp * 1000),
+		tls_ms: int(tls * 1000),
+		ttfb_ms: int(ttfb * 1000),
+		total_ms: int(total * 1000),
+		level: level,
+		reason: reason
+	};
+}
+
+let methods = {
+	scan: {
+		call: function() {
+			return {
+				ts: time(),
+				hardware: check_hardware(),
+				software: check_software(),
+				wan: check_wan(),
+				lan: check_lan()
+			};
+		}
+	},
+	probe: {
+		args: { url: '' },
+		call: function(req) {
+			return probe_url(req.args.url);
+		}
+	}
+};
+
+return { 'lede-faults': methods };
