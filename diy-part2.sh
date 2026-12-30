@@ -198,31 +198,7 @@ sed -i 's|include ../../lang/golang/golang-package.mk|include $(TOPDIR)/feeds/pa
 [ -f package/librespeed-go/Makefile ] || { echo "ERROR: librespeed-go Makefile missing"; exit 1; }
 rm -rf feeds/luci/applications/luci-app-netspeedtest package/feeds/luci/luci-app-netspeedtest || true
 
-# Bandix Plus: eBPF per-device traffic stats + per-MAC rate limits.
-# Upstream repos now nest the OpenWrt package one level down (…/openwrt-bandix-plus/, …/luci-app-bandix-plus/).
-rm -rf package/bandix-plus package/luci-app-bandix-plus package/openwrt-bandix-plus /tmp/openwrt-bandix-plus /tmp/luci-app-bandix-plus
-git clone --depth=1 https://github.com/timsaya/openwrt-bandix-plus /tmp/openwrt-bandix-plus
-git clone --depth=1 https://github.com/timsaya/luci-app-bandix-plus /tmp/luci-app-bandix-plus
-if [ -f /tmp/openwrt-bandix-plus/openwrt-bandix-plus/Makefile ]; then
-  cp -a /tmp/openwrt-bandix-plus/openwrt-bandix-plus package/bandix-plus
-else
-  echo "ERROR: openwrt-bandix-plus nested Makefile missing"
-  exit 1
-fi
-if [ -f /tmp/luci-app-bandix-plus/luci-app-bandix-plus/Makefile ]; then
-  cp -a /tmp/luci-app-bandix-plus/luci-app-bandix-plus package/luci-app-bandix-plus
-else
-  echo "ERROR: luci-app-bandix-plus nested Makefile missing"
-  exit 1
-fi
-rm -rf /tmp/openwrt-bandix-plus /tmp/luci-app-bandix-plus
-rm -rf feeds/luci/applications/luci-app-bandix-plus package/feeds/luci/luci-app-bandix-plus || true
-export LEDE_OPENWRT="$(pwd)"
-_LUCI_BANDIX_PATCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches/luci-app-bandix-plus/apply.sh"
-[ -x "$_LUCI_BANDIX_PATCH" ] && "$_LUCI_BANDIX_PATCH" || bash "$_LUCI_BANDIX_PATCH" 2>/dev/null || true
-_BANDIX_PLUS_PATCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patches/bandix-plus/apply.sh"
-[ -f "$_BANDIX_PLUS_PATCH" ] || { echo "ERROR: patches/bandix-plus/apply.sh missing"; exit 1; }
-bash "$_BANDIX_PLUS_PATCH"
+# bandix-plus removed; replaced by lightweight sysfs + conntrack + nftables (inet lede_limit).
 
 rm -rf package/ddns-go package/luci-app-ddns-go /tmp/luci-app-ddns-go
 git clone --depth=1 https://github.com/sirpdboy/luci-app-ddns-go /tmp/luci-app-ddns-go
@@ -665,8 +641,7 @@ assert_pkg luci-app-ddns-go
 assert_pkg luci-theme-argon
 assert_pkg luci-app-argon-config
 assert_pkg librespeed-go
-assert_pkg bandix-plus
-assert_pkg luci-app-bandix-plus
+# bandix-plus removed
 assert_pkg luci-app-diskman
 assert_pkg gptfdisk
 assert_pkg parted
@@ -845,10 +820,7 @@ for _rel in \
   etc/uci-defaults/50-wanalert-alert-flags \
   usr/libexec/packet-cap \
   etc/hotplug.d/net/90-lede-wan-carrier \
-  etc/hotplug.d/iface/28-bandix-plus-restart \
-  etc/config/bandix_plus \
-  etc/uci-defaults/40-bandix-plus \
-  etc/uci-defaults/42-bandix-plus-data-dir \
+  etc/uci-defaults/41-firewall-no-offload \
   etc/hotplug.d/dhcp/30-lede-mwan3-mac \
   usr/sbin/wan-fail-dump \
   usr/sbin/wan-fail-watch
@@ -964,21 +936,6 @@ assert_grep 'autolimit_status' "$_LEDE_FILES/usr/share/ucode/lede-autolimit.uc"
 assert_grep 'bplus_iface_is_lan' "$_LEDE_FILES/usr/share/ucode/lede-bandix.uc"
 assert_grep 'lan_ifaces' "$_LEDE_FILES/usr/share/ucode/lede-lans.uc"
 assert_grep 'is_lan_dev' "$_LEDE_FILES/usr/share/ucode/lede-bandix.uc"
-assert_grep "option data_dir '/data/bandix-plus'" "$_LEDE_FILES/etc/config/bandix_plus"
-assert_grep "data_dir='/data/bandix-plus'" "$_LEDE_FILES/etc/uci-defaults/40-bandix-plus"
-_BANDIX_PLUS_MK="package/bandix-plus/Makefile"
-[ -f "$_BANDIX_PLUS_MK" ] || { echo "ERROR: package/bandix-plus/Makefile missing"; exit 1; }
-assert_grep 'LEDE_BANDIX_COUNT_FORWARDED' "$_BANDIX_PLUS_MK"
-[ -f package/bandix-plus/patches/100-count-forwarded-only.patch ] || {
-  echo "ERROR: bandix-plus eBPF patch not installed under package/bandix-plus/patches/"
-  exit 1
-}
-echo "content OK: bandix-plus count-forwarded-only patch"
-[ -f package/bandix-plus/lede-patched/bandix-plus ] || {
-  echo "ERROR: package/bandix-plus/lede-patched/bandix-plus missing (host build failed)"
-  exit 1
-}
-echo "content OK: bandix-plus lede-patched binary"
 assert_grep 'all_down_sent' "$_LEDE_FILES/usr/share/ucode/lede-watch.uc"
 assert_grep '有人占用已分配地址' "$_LEDE_FILES/usr/share/ucode/lede-watch.uc"
 assert_grep 'MAX_CAP_SEC' "$_LEDE_FILES/usr/libexec/packet-cap"
